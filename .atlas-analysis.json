@@ -1,0 +1,93 @@
+{
+  "projectType": "sdk-library",
+  "projectName": "okfetch",
+  "projectDescription": "A lightweight, type-safe TypeScript HTTP client library built around Result-based error handling, Zod validation, and a composable plugin system.",
+  "theme": "palm",
+  "primaryColor": "#040404",
+  "lightColor": null,
+  "darkColor": null,
+  "navigation": {
+    "tabs": [
+      {
+        "tab": "Documentation",
+        "groups": [
+          {
+            "group": "Get Started",
+            "pages": ["introduction", "quickstart"]
+          },
+          {
+            "group": "Core Concepts",
+            "pages": [
+              "concepts/result-handling",
+              "concepts/validation",
+              "concepts/plugins",
+              "concepts/retries-and-timeouts",
+              "concepts/auth",
+              "concepts/streaming"
+            ]
+          },
+          {
+            "group": "Guides",
+            "pages": [
+              "guides/direct-requests",
+              "guides/typed-api-client",
+              "guides/error-handling",
+              "guides/writing-plugins",
+              "guides/logging"
+            ]
+          }
+        ]
+      },
+      {
+        "tab": "API Reference",
+        "groups": [
+          {
+            "group": "@okfetch/fetch",
+            "pages": [
+              "api-reference/fetch/okfetch",
+              "api-reference/fetch/options",
+              "api-reference/fetch/errors",
+              "api-reference/fetch/types"
+            ]
+          },
+          {
+            "group": "@okfetch/api",
+            "pages": [
+              "api-reference/api/create-endpoints",
+              "api-reference/api/create-api",
+              "api-reference/api/api-service",
+              "api-reference/api/types"
+            ]
+          },
+          {
+            "group": "@okfetch/logger",
+            "pages": [
+              "api-reference/logger/logger"
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "keyFeatures": [
+    "Result-based error handling via better-result — no thrown exceptions for HTTP errors",
+    "Zod-powered runtime validation for request inputs (body, params, query) and response outputs",
+    "Composable plugin system with lifecycle hooks (init, onRequest, onResponse, onSuccess, onFail, onRetry)",
+    "Typed API client generation from schema-defined endpoint trees (@okfetch/api)",
+    "Built-in retry strategies: fixed, linear, and exponential backoff",
+    "First-class SSE streaming support with per-chunk validation",
+    "Auth helpers for Bearer, Basic, and custom token schemes",
+    "Pino-based logging plugin out of the box (@okfetch/logger)"
+  ],
+  "publicApiSurface": [
+    "okfetch(url, options) — core fetch wrapper",
+    "validateClientErrors — preset to validate 4xx error responses",
+    "validateAllErrors — preset to validate 4xx and 5xx error responses",
+    "createEndpoints(tree) — define a typed endpoint tree",
+    "createApi(options) — generate a typed API client from endpoints",
+    "ApiService(endpoints) — class-based API client helper",
+    "OkfetchPlugin — interface for authoring lifecycle plugins",
+    "logger(options?) — pino-based logging plugin",
+    "FetchError, TimeoutError, ApiError, ParseError, ValidationError, PluginError — tagged error classes"
+  ]
+}
