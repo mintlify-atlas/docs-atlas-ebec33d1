@@ -1,0 +1,209 @@
+---
+title: "createApi()"
+description: "Build a fully typed API client from an endpoint tree and global request defaults."
+---
+
+`createApi()` takes an endpoint tree produced by `createEndpoints()` and a set
+of global options, and returns a typed `ApiClient` object whose methods mirror
+the structure of your endpoint tree.
+
+## Function signature
+
+```typescript
+function createApi<TTree extends EndpointTree, TGlobalError = unknown>(
+  options: CreateApiOptions<TTree, TGlobalError>
+): ApiClient<TTree, TGlobalError>
+```
+
+## Options
+
+All fields from `EndpointRequestOverrides` are accepted alongside the
+following dedicated options.
+
+<ParamField path="baseURL" type="string" required>
+  Base URL prepended to every endpoint path. For example,
+  `"https://api.example.com"`.
+</ParamField>
+
+<ParamField path="endpoints" type="EndpointTree" required>
+  The endpoint tree returned by `createEndpoints()`. Each leaf becomes a typed
+  method on the returned client.
+</ParamField>
+
+<ParamField path="headers" type="Record<string, string>">
+  Default headers sent with every request. Per-endpoint and per-call headers
+  are merged on top of these.
+</ParamField>
+
+<ParamField path="timeout" type="number">
+  Request timeout in milliseconds. Applied to every request unless overridden
+  at the call site.
+</ParamField>
+
+<ParamField path="auth" type="Auth">
+  Default authentication configuration. Supports `basic`, `bearer`, and
+  `custom` strategies. The `Authorization` header is set automatically based on
+  the strategy.
+
+  ```typescript
+  // Bearer token
+  { type: "bearer", token: "my-token" }
+
+  // Basic auth
+  { type: "basic", username: "user", password: "pass" }
+
+  // Custom prefix
+  { type: "custom", prefix: "Token", value: "my-token" }
+  ```
+</ParamField>
+
+<ParamField path="plugins" type="OkfetchPlugin[]">
+  Array of plugins applied globally to every request. Plugins run in order and
+  can intercept the request, response, success, failure, and retry lifecycle
+  hooks.
+</ParamField>
+
+<ParamField path="retry" type="RetryOptions">
+  Retry configuration. Supports `"fixed"`, `"linear"`, and `"exponential"`
+  backoff strategies. By default, `FetchError`, `TimeoutError`, and `ApiError`
+  with status `>= 500` are retried.
+
+  ```typescript
+  // Fixed delay
+  { strategy: "fixed", attempts: 3, delay: 500 }
+
+  // Linear backoff
+  { strategy: "linear", attempts: 3, initialDelay: 100, step: 100 }
+
+  // Exponential backoff
+  { strategy: "exponential", attempts: 3, initialDelay: 100, factor: 2 }
+  ```
+</ParamField>
+
+<ParamField path="validateInput" type="boolean" default="true">
+  Whether to validate `body`, `params`, and `query` against their endpoint
+  schemas before the request is sent. Throws a `ValidationError` on mismatch.
+  Set to `false` to skip all input validation.
+</ParamField>
+
+<ParamField path="validateOutput" type="boolean">
+  Whether to parse the response body through the endpoint's `output` schema.
+  When `undefined` (the default), parsing still occurs but unknown keys are not
+  stripped. Set to `true` to enforce strict output validation.
+</ParamField>
+
+<ParamField path="errorSchema" type="ZodType<TGlobalError>">
+  Global Zod schema applied to error response bodies. Used to type the `data`
+  field on `ApiError` responses. Individual endpoints can override this with
+  their own `error` field.
+</ParamField>
+
+<ParamField path="shouldValidateError" type="(statusCode: number) => boolean">
+  Callback that receives the response status code and returns `true` if the
+  error body should be parsed against `errorSchema`. Defaults to validating all
+  error responses. Use `validateClientErrors` from `@okfetch/fetch` to restrict
+  validation to 4xx responses.
+</ParamField>
+
+## Return type
+
+Returns an `ApiClient<TTree, TGlobalError>` — an object whose shape mirrors
+your endpoint tree. Endpoint leaves become async functions; nested groups
+become nested objects.
+
+For an endpoint with no `body`, `params`, or `query` schema, the generated
+method accepts an optional `EndpointRequestOverrides` argument:
+
+```typescript
+function(requestOverrides?: EndpointRequestOverrides):
+  Promise<Result<Output, ApiErrors<Error>>>
+```
+
+For an endpoint that has at least one of `body`, `params`, or `query`, the
+generated method requires call options as the first argument:
+
+```typescript
+function(
+  options: EndpointCallOptions<Endpoint>,
+  requestOverrides?: EndpointRequestOverrides
+): Promise<Result<Output, ApiErrors<Error>>>
+```
+
+All methods return a `Result` from `better-result`. Check `result.ok` to
+discriminate success from failure.
+
+## Basic example
+
+```typescript
+import { createApi, createEndpoints } from "@okfetch/api";
+import { z } from "zod/v4";
+
+const endpoints = createEndpoints({
+  todos: {
+    get: {
+      method: "GET",
+      path: "/todos/:id",
+      params: z.object({ id: z.number() }),
+      output: z.object({
+        id: z.number(),
+        title: z.string(),
+        completed: z.boolean(),
+      }),
+    },
+  },
+});
+
+const api = createApi({
+  baseURL: "https://jsonplaceholder.typicode.com",
+  endpoints,
+});
+
+const result = await api.todos.get({ params: { id: 1 } });
+
+if (result.ok) {
+  console.log(result.value.title);
+} else {
+  console.error(result.error.message);
+}
+```
+
+## Per-call overrides
+
+Pass an `EndpointRequestOverrides` object as the second argument to override
+global and endpoint-level defaults for a single call:
+
+```typescript
+const result = await api.todos.get(
+  { params: { id: 1 } },
+  {
+    headers: { "x-request-id": crypto.randomUUID() },
+    timeout: 1000,
+  }
+);
+```
+
+Priority order (highest to lowest): per-call overrides → endpoint
+`requestOptions` → `createApi()` global defaults.
+
+## With error schema and validation
+
+```typescript
+import { validateClientErrors } from "@okfetch/fetch";
+import { createApi, createEndpoints } from "@okfetch/api";
+import { z } from "zod/v4";
+
+const apiErrorSchema = z.object({
+  code: z.string(),
+  message: z.string(),
+});
+
+const api = createApi({
+  baseURL: "https://api.example.com",
+  endpoints,
+  headers: { "x-client": "web-app" },
+  timeout: 5000,
+  errorSchema: apiErrorSchema,
+  shouldValidateError: validateClientErrors,
+  retry: { strategy: "exponential", attempts: 3, initialDelay: 200, factor: 2 },
+});
+```

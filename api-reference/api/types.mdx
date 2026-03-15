@@ -1,0 +1,293 @@
+---
+title: "Types"
+description: "TypeScript type exports from @okfetch/api."
+---
+
+All types listed here are exported from `@okfetch/api`.
+
+## Endpoint
+
+`Endpoint` is an alias for `EndpointDefinition`.
+
+```typescript
+type Endpoint = {
+  method: "GET" | "POST" | "PUT" | "DELETE" | "PATCH" | "HEAD" | "OPTIONS";
+  path: `/${string}`;
+  body?: ZodType;
+  error?: ZodType;
+  output?: ZodType;
+  params?: ZodType;
+  query?: ZodType;
+  requestOptions?: EndpointRequestOverrides;
+  stream?: true;
+};
+```
+
+Describes a single endpoint. Used as the leaf type of an `EndpointTree`.
+
+<ResponseField name="method" type="string" required>
+  HTTP method. One of `GET`, `POST`, `PUT`, `DELETE`, `PATCH`, `HEAD`,
+  `OPTIONS`.
+</ResponseField>
+
+<ResponseField name="path" type="string" required>
+  Path relative to `baseURL`. Must start with `/`. Colon-prefixed segments are
+  treated as path parameters (e.g. `"/users/:id"`).
+</ResponseField>
+
+<ResponseField name="body" type="ZodType">
+  Request body schema. When set, the generated method requires a typed `body`
+  argument.
+</ResponseField>
+
+<ResponseField name="params" type="ZodType">
+  Path parameter schema. When set, the generated method requires a typed
+  `params` argument.
+</ResponseField>
+
+<ResponseField name="query" type="ZodType">
+  Query string schema. When set, the generated method requires a typed `query`
+  argument.
+</ResponseField>
+
+<ResponseField name="output" type="ZodType">
+  Response body schema. Defines the `Ok` type in the returned `Result`.
+</ResponseField>
+
+<ResponseField name="error" type="ZodType">
+  Per-endpoint error body schema. Overrides the global `errorSchema` for this
+  endpoint.
+</ResponseField>
+
+<ResponseField name="requestOptions" type="EndpointRequestOverrides">
+  Default request options for this endpoint.
+</ResponseField>
+
+<ResponseField name="stream" type="true">
+  When `true`, the endpoint returns a `ReadableStream` instead of a parsed
+  value.
+</ResponseField>
+
+---
+
+## EndpointTree
+
+```typescript
+type EndpointTree = {
+  [key: string]: EndpointDefinition | EndpointTree;
+};
+```
+
+A plain object whose values are either `EndpointDefinition` leaves or nested
+`EndpointTree` objects. This recursive type allows arbitrarily deep grouping.
+
+---
+
+## EndpointCallOptions
+
+```typescript
+type EndpointCallOptions<TEndpoint extends EndpointDefinition> = Prettify<
+  (TEndpoint["body"] extends ZodType ? { body: Infer<TEndpoint["body"]> } : {}) &
+  (TEndpoint["params"] extends ZodType ? { params: Infer<TEndpoint["params"]> } : {}) &
+  (TEndpoint["query"] extends ZodType ? { query: Infer<TEndpoint["query"]> } : {})
+>;
+```
+
+The first argument type of a generated endpoint method. The exact shape depends
+on which of `body`, `params`, and `query` are defined on the endpoint —
+unset fields are omitted entirely from the type.
+
+<ResponseField name="body" type="Infer<TEndpoint['body']>">
+  Present only when the endpoint defines a `body` schema. Typed as the inferred
+  Zod output of that schema.
+</ResponseField>
+
+<ResponseField name="params" type="Infer<TEndpoint['params']>">
+  Present only when the endpoint defines a `params` schema. Typed as the
+  inferred Zod output of that schema.
+</ResponseField>
+
+<ResponseField name="query" type="Infer<TEndpoint['query']>">
+  Present only when the endpoint defines a `query` schema. Typed as the
+  inferred Zod output of that schema.
+</ResponseField>
+
+---
+
+## EndpointRequestOverrides
+
+```typescript
+type EndpointRequestOverrides = Omit<
+  OkfetchOptions,
+  | "_retryAttempt"
+  | "apiErrorDataSchema"
+  | "baseURL"
+  | "body"
+  | "errorSchema"
+  | "method"
+  | "outputSchema"
+  | "params"
+  | "query"
+  | "stream"
+>;
+```
+
+The subset of `OkfetchOptions` that can be provided as a per-call override when
+calling a generated endpoint method. Fields that are fixed by the endpoint
+definition (`method`, `body`, `params`, `query`, `stream`) or by `createApi()`
+(`baseURL`, `errorSchema`) are excluded.
+
+Commonly used fields include `headers`, `timeout`, `auth`, `plugins`, and
+`retry`.
+
+---
+
+## EndpointFunction
+
+```typescript
+type EndpointFunction<
+  TEndpoint extends EndpointDefinition,
+  TGlobalError,
+> = keyof EndpointCallOptions<TEndpoint> extends never
+  ? ZeroOptionEndpointFunction<TEndpoint, TGlobalError>
+  : OptionEndpointFunction<TEndpoint, TGlobalError>;
+```
+
+The type of a generated endpoint method. Resolves to one of two overloads:
+
+- **`ZeroOptionEndpointFunction`** — when the endpoint has no `body`, `params`,
+  or `query` schema. The generated method takes an optional
+  `EndpointRequestOverrides` argument.
+
+  ```typescript
+  (requestOverrides?: EndpointRequestOverrides) =>
+    Promise<Result<Output, ApiErrors<Error>>>
+  ```
+
+- **`OptionEndpointFunction`** — when the endpoint has at least one of `body`,
+  `params`, or `query`. The generated method requires typed call options.
+
+  ```typescript
+  (
+    options: EndpointCallOptions<TEndpoint>,
+    requestOverrides?: EndpointRequestOverrides
+  ) => Promise<Result<Output, ApiErrors<Error>>>
+  ```
+
+---
+
+## ApiClient
+
+```typescript
+type ApiClient<TTree extends EndpointTree, TGlobalError = unknown> = {
+  [TKey in keyof TTree]: TTree[TKey] extends EndpointDefinition
+    ? EndpointFunction<TTree[TKey], TGlobalError>
+    : TTree[TKey] extends EndpointTree
+      ? ApiClient<TTree[TKey], TGlobalError>
+      : never;
+};
+```
+
+The return type of `createApi()`. Mirrors the structure of the endpoint tree:
+leaves become typed async functions, nested groups become nested objects. The
+type is recursive, so arbitrarily deep trees are fully typed.
+
+---
+
+## ApiErrors
+
+```typescript
+type ApiErrors<TError = unknown> = OkfetchError<TError>;
+```
+
+Where `OkfetchError` is:
+
+```typescript
+type OkfetchError<TErr> =
+  | FetchError
+  | ApiError<TErr>
+  | ParseError
+  | PluginError
+  | ValidationError
+  | TimeoutError;
+```
+
+The union of all error types that a generated endpoint method can return in the
+`Err` branch of its `Result`. Use `error._tag` to discriminate between variants
+at runtime.
+
+<ResponseField name="FetchError" type="error">
+  Network-level failure (e.g. DNS resolution failure, connection refused).
+</ResponseField>
+
+<ResponseField name="ApiError<TError>" type="error">
+  Non-2xx HTTP response. The `data` field is typed by `TError` (the endpoint's
+  `error` schema or the global `errorSchema`).
+</ResponseField>
+
+<ResponseField name="ParseError" type="error">
+  Response body could not be parsed as JSON.
+</ResponseField>
+
+<ResponseField name="PluginError" type="error">
+  An exception thrown inside a plugin hook.
+</ResponseField>
+
+<ResponseField name="ValidationError" type="error">
+  Input validation failed for `body`, `params`, or `query`.
+</ResponseField>
+
+<ResponseField name="TimeoutError" type="error">
+  Request exceeded the configured timeout.
+</ResponseField>
+
+---
+
+## CreateApiOptions
+
+```typescript
+type CreateApiOptions<
+  TTree extends EndpointTree,
+  TGlobalError = unknown,
+> = Prettify<
+  EndpointRequestOverrides & {
+    baseURL: string;
+    endpoints: TTree;
+    errorSchema?: ZodType<TGlobalError>;
+    shouldValidateError?: (statusCode: number) => boolean;
+    validateInput?: boolean;
+    validateOutput?: boolean;
+  }
+>;
+```
+
+Options accepted by `createApi()`. Extends `EndpointRequestOverrides` so all
+per-request fields (`headers`, `timeout`, `auth`, `plugins`, `retry`, etc.) can
+also be set as global defaults.
+
+See the [`createApi()` reference](/api-reference/api/create-api) for detailed
+descriptions of each field.
+
+---
+
+## ApiServiceClass
+
+```typescript
+type ApiServiceClass<
+  TTree extends EndpointTree,
+  TGlobalError = unknown,
+> = new (
+  options: Omit<
+    CreateApiOptions<TTree, TGlobalError>,
+    "endpoints" | "errorSchema"
+  >
+) => {
+  readonly api: ApiClient<TTree, TGlobalError>;
+};
+```
+
+The type of the class constructor returned by `ApiService()`. Describes a
+constructor that accepts all `createApi()` options except `endpoints` and
+`errorSchema` (which are captured when calling `ApiService()`), and whose
+instances expose a read-only `api` property of type `ApiClient<TTree,
+TGlobalError>`.

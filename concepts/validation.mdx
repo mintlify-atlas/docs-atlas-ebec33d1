@@ -1,0 +1,227 @@
+---
+title: "Validation"
+description: "Zod-based validation for response bodies, error payloads, and request inputs across @okfetch/fetch and @okfetch/api."
+---
+
+## Overview
+
+`okfetch` uses [Zod](https://zod.dev) to validate data at every boundary of a request. You attach schemas to your requests, and validation failures surface as typed `ValidationError` values inside the `Result` — never as thrown exceptions.
+
+Validation is split across two layers:
+
+- **`@okfetch/fetch`** — response body validation and API error payload validation
+- **`@okfetch/api`** — request-side validation for `body`, `params`, and `query`
+
+## Response validation with `outputSchema`
+
+Pass `outputSchema` to validate the parsed JSON of a successful (`2xx`) response:
+
+```typescript
+import { okfetch } from "@okfetch/fetch";
+import { z } from "zod/v4";
+
+const userSchema = z.object({
+  id: z.string(),
+  email: z.string().email(),
+  name: z.string(),
+});
+
+const result = await okfetch("https://api.example.com/me", {
+  outputSchema: userSchema,
+});
+
+result.match({
+  err: (error) => {
+    if (error._tag === "ValidationError" && error.type === "output") {
+      console.error("Response shape mismatch:", error.zodError.issues);
+    }
+  },
+  ok: (user) => console.log(user.email), // typed as { id: string; email: string; name: string }
+});
+```
+
+When `outputSchema` is provided, the return type of `okfetch()` is automatically inferred from the schema — no manual type annotations needed.
+
+<Note>
+  If you want the raw parsed JSON without schema validation, omit `outputSchema`. The result type will be `unknown`.
+</Note>
+
+## API error body validation with `apiErrorDataSchema`
+
+Many APIs return structured JSON in their error responses. Use `apiErrorDataSchema` to parse and validate that payload:
+
+```typescript
+import { okfetch, validateClientErrors } from "@okfetch/fetch";
+import { z } from "zod/v4";
+
+const apiErrorSchema = z.object({
+  code: z.string(),
+  message: z.string(),
+});
+
+const result = await okfetch("https://api.example.com/me", {
+  apiErrorDataSchema: apiErrorSchema,
+  shouldValidateError: validateClientErrors,
+});
+
+result.match({
+  err: (error) => {
+    if (error._tag === "ApiError") {
+      // error.data is typed as { code: string; message: string } | undefined
+      console.error(error.data?.code, error.data?.message);
+    }
+  },
+  ok: (data) => console.log(data),
+});
+```
+
+When validation of the error body itself fails (the error JSON doesn't match `apiErrorDataSchema`), a `ValidationError` with `type: "error"` is returned instead of the `ApiError`.
+
+## Controlling when error bodies are validated
+
+The `shouldValidateError` option is a function `(statusCode: number) => boolean`. It determines which non-2xx responses should have their body parsed against `apiErrorDataSchema`.
+
+`@okfetch/fetch` ships two ready-made presets:
+
+<CodeGroup>
+
+```typescript validateClientErrors
+import { okfetch, validateClientErrors } from "@okfetch/fetch";
+
+// Only validate 4xx error bodies (400–499)
+await okfetch("https://api.example.com/resource", {
+  apiErrorDataSchema: myErrorSchema,
+  shouldValidateError: validateClientErrors, // statusCode >= 400 && statusCode < 500
+});
+```
+
+```typescript validateAllErrors
+import { okfetch, validateAllErrors } from "@okfetch/fetch";
+
+// Validate both 4xx and 5xx error bodies
+await okfetch("https://api.example.com/resource", {
+  apiErrorDataSchema: myErrorSchema,
+  shouldValidateError: validateAllErrors, // statusCode >= 400
+});
+```
+
+</CodeGroup>
+
+You can also pass a custom function for fine-grained control:
+
+```typescript
+await okfetch("https://api.example.com/resource", {
+  apiErrorDataSchema: myErrorSchema,
+  shouldValidateError: (statusCode) => statusCode === 422,
+});
+```
+
+## Request-side validation in `@okfetch/api`
+
+When you build a typed API client with `@okfetch/api`, each endpoint definition can include Zod schemas for the request inputs:
+
+```typescript
+import { createApi, createEndpoints } from "@okfetch/api";
+import { z } from "zod/v4";
+
+const endpoints = createEndpoints({
+  todos: {
+    get: {
+      method: "GET",
+      output: z.object({
+        completed: z.boolean(),
+        id: z.number(),
+        title: z.string(),
+        userId: z.number(),
+      }),
+      params: z.object({ id: z.number() }),
+      path: "/todos/:id",
+    },
+    create: {
+      body: z.object({
+        title: z.string().min(1),
+        userId: z.number(),
+      }),
+      method: "POST",
+      output: z.object({
+        completed: z.boolean(),
+        id: z.number(),
+        title: z.string(),
+        userId: z.number(),
+      }),
+      path: "/todos",
+    },
+  },
+});
+
+const api = createApi({
+  baseURL: "https://jsonplaceholder.typicode.com",
+  endpoints,
+});
+```
+
+When the client calls an endpoint, a built-in validation plugin runs during the `init` phase and checks each schema before the request is sent:
+
+```typescript
+// This will fail validation before any network request is made:
+const result = await api.todos.create({ body: { title: "", userId: 1 } });
+// Result is Err with ValidationError { type: "body", ... }
+```
+
+Request-side validation is enabled by default (`validateInput: true`). Disable it for the whole client:
+
+```typescript
+const api = createApi({
+  baseURL: "https://jsonplaceholder.typicode.com",
+  endpoints,
+  validateInput: false,
+});
+```
+
+## `ValidationError.type` values
+
+The `type` field on `ValidationError` identifies which schema boundary failed:
+
+| Value | What failed |
+|-------|-------------|
+| `"output"` | `outputSchema` check on a successful response body |
+| `"error"` | `apiErrorDataSchema` check on a non-2xx response body |
+| `"body"` | Request body schema in `@okfetch/api` |
+| `"query"` | Query string schema in `@okfetch/api` |
+| `"params"` | Path parameter schema in `@okfetch/api` |
+
+```typescript
+result.match({
+  err: (error) => {
+    if (error._tag === "ValidationError") {
+      switch (error.type) {
+        case "body":
+          console.error("Invalid request body:", error.zodError.issues);
+          break;
+        case "params":
+          console.error("Invalid path params:", error.zodError.issues);
+          break;
+        case "output":
+          console.error("Unexpected response shape:", error.zodError.issues);
+          break;
+      }
+    }
+  },
+  ok: (data) => console.log(data),
+});
+```
+
+## Disabling output validation
+
+Set `validateOutput: false` to parse the response JSON without running the Zod schema check. The response type will remain inferred from `outputSchema`, but invalid data will not produce a `ValidationError`:
+
+```typescript
+await okfetch("https://api.example.com/me", {
+  outputSchema: userSchema,
+  validateOutput: false, // parse, but don't validate
+});
+```
+
+<Tip>
+  `validateOutput: false` is also accepted by `createApi()` as a global option. This is useful when you trust the API responses but still want TypeScript inference from the schema.
+</Tip>

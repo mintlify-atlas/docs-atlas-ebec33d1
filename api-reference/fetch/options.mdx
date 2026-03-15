@@ -1,0 +1,291 @@
+---
+title: "OkfetchOptions"
+description: "All configuration options accepted by the okfetch function."
+---
+
+`OkfetchOptions` extends the standard `RequestInit` type with additional fields for URL building, validation, auth, plugins, retries, and streaming. All standard `RequestInit` fields (such as `method`, `headers`, `signal`, `credentials`, etc.) are also accepted.
+
+## Type definition
+
+```typescript
+type OkfetchOptions = Omit<RequestInit, "body" | "headers"> & {
+  method?: Method;
+  headers?: Record<string, string>;
+  auth?: Auth;
+  outputSchema?: ZodType;
+  apiErrorDataSchema?: ZodType;
+  baseURL?: string;
+  params?: Record<string, string | number | boolean>;
+  query?: Record<
+    string,
+    string | number | boolean | (string | number | boolean)[]
+  >;
+  body?: unknown;
+  fetch?: OkfetchFetch;
+  timeout?: number;
+  stream?: boolean;
+  validateOutput?: boolean;
+  shouldValidateError?: (statusCode: number) => boolean;
+  plugins?: OkfetchPlugin[];
+  retry?: RetryOptions;
+};
+```
+
+## Options
+
+### Validation
+
+<ParamField path="outputSchema" type="ZodType">
+  A Zod schema to validate the parsed JSON response body on success. When provided,
+  `okfetch` runs `safeParse` on the response data after JSON-parsing it. If parsing
+  fails a `ValidationError` with `type: "output"` is returned.
+
+  Omit this field (or set `validateOutput: false`) to skip output validation and
+  receive the raw parsed value.
+
+  ```typescript
+  import { z } from "zod/v4";
+
+  const result = await okfetch("https://api.example.com/me", {
+    outputSchema: z.object({
+      email: z.string().email(),
+      id: z.string(),
+    }),
+  });
+  ```
+</ParamField>
+
+<ParamField path="apiErrorDataSchema" type="ZodType">
+  A Zod schema to validate the response body of error responses. Only applied when
+  `shouldValidateError` returns `true` for the response status code. On success, the
+  parsed value is available as `ApiError.data`.
+
+  ```typescript
+  import { validateClientErrors } from "@okfetch/fetch";
+  import { z } from "zod/v4";
+
+  const result = await okfetch("https://api.example.com/me", {
+    apiErrorDataSchema: z.object({
+      code: z.string(),
+      message: z.string(),
+    }),
+    shouldValidateError: validateClientErrors,
+  });
+  ```
+</ParamField>
+
+<ParamField path="validateOutput" type="boolean" default="true">
+  Controls whether the `outputSchema` is applied to the response data. Set to `false`
+  to disable schema validation while keeping the schema present (for example, for
+  TypeScript inference only).
+</ParamField>
+
+<ParamField path="shouldValidateError" type="(statusCode: number) => boolean">
+  Determines whether error response bodies should be parsed and validated against
+  `apiErrorDataSchema`. Called with the HTTP status code. Return `true` to attempt
+  validation.
+
+  Two built-in presets are exported:
+  - `validateClientErrors` — returns `true` for `400–499`
+  - `validateAllErrors` — returns `true` for `400+`
+
+  ```typescript
+  // Custom: only validate 422 responses
+  const result = await okfetch(url, {
+    apiErrorDataSchema: errorSchema,
+    shouldValidateError: (status) => status === 422,
+  });
+  ```
+</ParamField>
+
+### URL building
+
+<ParamField path="baseURL" type="string">
+  A base URL prepended to the `url` argument when the `url` is a relative path.
+  If `baseURL` does not end with `/`, one is added automatically.
+
+  ```typescript
+  await okfetch("/users/:id", {
+    baseURL: "https://api.example.com",
+    params: { id: 1 },
+  });
+  // Resolves to: https://api.example.com/users/1
+  ```
+</ParamField>
+
+<ParamField path="params" type="Record<string, string | number | boolean>">
+  Path parameter substitutions. Keys matching `:name` placeholders in the URL are
+  replaced with URL-encoded values.
+
+  ```typescript
+  await okfetch("/orgs/:orgId/repos/:repoId", {
+    baseURL: "https://api.example.com",
+    params: { orgId: "acme", repoId: 99 },
+  });
+  ```
+</ParamField>
+
+<ParamField path="query" type="Record<string, string | number | boolean | (string | number | boolean)[]>">
+  Query string parameters appended to the URL. Array values are appended as
+  multiple entries with the same key.
+
+  ```typescript
+  await okfetch("https://api.example.com/search", {
+    query: { include: ["teams", "profile"], page: 2, q: "hello" },
+  });
+  // URL: /search?include=teams&include=profile&page=2&q=hello
+  ```
+</ParamField>
+
+### Request body
+
+<ParamField path="body" type="unknown">
+  The request body. Plain objects and arrays are serialized to JSON automatically.
+  The following types are passed through directly without serialization:
+  `FormData`, `URLSearchParams`, `Blob`, `string`, `ArrayBuffer`, `ArrayBufferView`,
+  and `ReadableStream`.
+
+  When the `Content-Type` header includes `x-www-form-urlencoded`, an object
+  body is encoded as URL-encoded form data instead of JSON.
+
+  ```typescript
+  // JSON body (default for objects)
+  await okfetch("https://api.example.com/posts", {
+    body: { content: "Hello", title: "My post" },
+    method: "POST",
+  });
+  ```
+</ParamField>
+
+### Authentication
+
+<ParamField path="auth" type="Auth">
+  Authentication configuration. Automatically sets the `Authorization` header.
+  Three shapes are supported:
+
+  ```typescript
+  // HTTP Basic
+  { type: "basic"; username: string; password: string }
+
+  // Bearer token
+  { type: "bearer"; token: string }
+
+  // Custom scheme
+  { type: "custom"; prefix: string; value: string }
+  ```
+
+  ```typescript
+  await okfetch("https://api.example.com/me", {
+    auth: { type: "bearer", token: process.env.API_TOKEN ?? "" },
+  });
+  ```
+
+  See the [Auth type reference](/api-reference/fetch/types#auth) for full details.
+</ParamField>
+
+### Timeout
+
+<ParamField path="timeout" type="number">
+  Request timeout in milliseconds. If the request has not completed within this
+  duration, the underlying `AbortController` is triggered and a `TimeoutError` is
+  returned.
+
+  Ignored when a custom `signal` is provided via standard `RequestInit`.
+
+  ```typescript
+  await okfetch("https://api.example.com/slow", { timeout: 5000 });
+  ```
+</ParamField>
+
+### Streaming
+
+<ParamField path="stream" type="boolean" default="false">
+  Set to `true` to receive a `ReadableStream` instead of a parsed value.
+  When `outputSchema` is also provided, each SSE `data:` chunk is parsed and
+  validated independently.
+
+  ```typescript
+  const result = await okfetch("https://api.example.com/events", {
+    outputSchema: z.object({ id: z.number(), message: z.string() }),
+    stream: true,
+  });
+
+  if (result.isOk()) {
+    for await (const chunk of result.value) {
+      console.log(chunk.message);
+    }
+  }
+  ```
+</ParamField>
+
+### Plugins
+
+<ParamField path="plugins" type="OkfetchPlugin[]">
+  An array of plugin objects that hook into the request lifecycle. Plugins run in
+  order. Each plugin can intercept and transform requests, responses, and observe
+  success or failure events.
+
+  ```typescript
+  import type { OkfetchPlugin } from "@okfetch/fetch";
+
+  const timingPlugin: OkfetchPlugin = {
+    name: "timing",
+    version: "1.0.0",
+    hooks: {
+      onRequest(context) {
+        context.headers.set("X-Request-Start", String(Date.now()));
+        return context;
+      },
+    },
+  };
+
+  await okfetch("https://api.example.com/me", {
+    plugins: [timingPlugin],
+  });
+  ```
+
+  See the [OkfetchPlugin type reference](/api-reference/fetch/types#okfetchplugin) for the full interface.
+</ParamField>
+
+### Retry
+
+<ParamField path="retry" type="RetryOptions">
+  Retry configuration. When set, failed requests that meet the retry criteria are
+  automatically retried up to `attempts` times. Three backoff strategies are supported:
+  `"fixed"`, `"linear"`, and `"exponential"`.
+
+  By default, `FetchError`, `TimeoutError`, and `ApiError` with `statusCode >= 500`
+  are retried. Override this with the `shouldRetry` callback inside `RetryOptions`.
+
+  ```typescript
+  await okfetch("https://api.example.com/me", {
+    retry: {
+      attempts: 3,
+      initialDelay: 100,
+      strategy: "exponential",
+    },
+  });
+  ```
+
+  See the [RetryOptions type reference](/api-reference/fetch/types#retryoptions) for the full shape.
+</ParamField>
+
+### Custom fetch
+
+<ParamField path="fetch" type="OkfetchFetch">
+  A custom `fetch` implementation to use instead of `globalThis.fetch`. Useful for
+  test mocking, Node.js polyfills, or edge runtimes with non-standard globals.
+
+  ```typescript
+  type OkfetchFetch = (
+    input: string | URL | Request,
+    init?: RequestInit
+  ) => Promise<Response>;
+  ```
+
+  ```typescript
+  await okfetch("https://api.example.com/me", {
+    fetch: myCustomFetch,
+  });
+  ```
+</ParamField>

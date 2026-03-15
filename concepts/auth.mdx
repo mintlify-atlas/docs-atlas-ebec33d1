@@ -1,0 +1,153 @@
+---
+title: "Auth"
+description: "Built-in auth shapes for Basic, Bearer, and custom Authorization header schemes."
+---
+
+## Overview
+
+Pass an `auth` object to any `okfetch()` call to automatically set the `Authorization` header. Three schemes are supported out of the box.
+
+## Auth shapes
+
+### Basic auth
+
+Sends an `Authorization: Basic <base64>` header where the value is `base64(username:password)`:
+
+```typescript
+import { okfetch } from "@okfetch/fetch";
+
+await okfetch("https://api.example.com/secure", {
+  auth: {
+    password: "s3cr3t",
+    type: "basic",
+    username: "alice",
+  },
+});
+// Authorization: Basic YWxpY2U6czNjcjN0
+```
+
+### Bearer token
+
+Sends an `Authorization: Bearer <token>` header:
+
+```typescript
+await okfetch("https://api.example.com/me", {
+  auth: {
+    token: process.env.API_TOKEN ?? "",
+    type: "bearer",
+  },
+});
+// Authorization: Bearer <token>
+```
+
+### Custom prefix
+
+Sends an `Authorization: <prefix> <value>` header. Use this for non-standard schemes:
+
+```typescript
+await okfetch("https://api.example.com/resource", {
+  auth: {
+    prefix: "ApiKey",
+    type: "custom",
+    value: process.env.API_KEY ?? "",
+  },
+});
+// Authorization: ApiKey <value>
+```
+
+## How auth maps to headers
+
+Auth is applied during request context construction in `buildRequestContext`. The `auth` option is resolved into a standard `Authorization` header before `onRequest` plugin hooks run:
+
+```typescript
+// From request-context.ts
+switch (options.auth.type) {
+  case "basic": {
+    const credentials = btoa(
+      `${options.auth.username}:${options.auth.password}`
+    );
+    headers.set("Authorization", `Basic ${credentials}`);
+    break;
+  }
+  case "bearer": {
+    headers.set("Authorization", `Bearer ${options.auth.token}`);
+    break;
+  }
+  default: {
+    headers.set(
+      "Authorization",
+      `${options.auth.prefix} ${options.auth.value}`
+    );
+  }
+}
+```
+
+Because `auth` is resolved before `onRequest` fires, plugins can read or overwrite the `Authorization` header if needed.
+
+## Using `auth` globally in `createApi()`
+
+Pass `auth` as a top-level option to `createApi()` to apply it to every endpoint call:
+
+```typescript
+import { createApi, createEndpoints } from "@okfetch/api";
+import { z } from "zod/v4";
+
+const endpoints = createEndpoints({
+  profile: {
+    get: {
+      method: "GET",
+      output: z.object({ id: z.string(), email: z.string() }),
+      path: "/profile",
+    },
+  },
+  users: {
+    list: {
+      method: "GET",
+      output: z.array(z.object({ id: z.string(), name: z.string() })),
+      path: "/users",
+    },
+  },
+});
+
+const api = createApi({
+  auth: {
+    token: process.env.API_TOKEN ?? "",
+    type: "bearer",
+  },
+  baseURL: "https://api.example.com",
+  endpoints,
+});
+
+// Both calls send Authorization: Bearer <token>
+const profile = await api.profile.get();
+const users = await api.users.list();
+```
+
+You can override `auth` per-request using the `requestOverrides` argument:
+
+```typescript
+const result = await api.users.list(
+  {},
+  {
+    auth: {
+      token: shortLivedToken,
+      type: "bearer",
+    },
+  },
+);
+```
+
+## The `Auth` type
+
+The full union exported from `@okfetch/fetch`:
+
+```typescript
+type Auth =
+  | { type: "basic"; username: string; password: string }
+  | { type: "bearer"; token: string }
+  | { type: "custom"; prefix: string; value: string };
+```
+
+<Note>
+  The `auth` option is a convenience shortcut. If you need more control — such as refreshing a token mid-flight or using a non-`Authorization` header — implement a plugin with an `onRequest` hook that sets `context.headers` directly.
+</Note>

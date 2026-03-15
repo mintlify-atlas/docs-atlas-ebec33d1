@@ -1,0 +1,167 @@
+---
+title: "Streaming"
+description: "Server-Sent Events streaming with per-chunk Zod validation via stream: true."
+---
+
+## Overview
+
+Set `stream: true` on any `okfetch()` call to receive a `ReadableStream` instead of a parsed JSON object. `okfetch` handles SSE-style `data:` chunk parsing automatically, with optional per-chunk Zod validation.
+
+## Basic streaming
+
+```typescript
+import { okfetch } from "@okfetch/fetch";
+import { z } from "zod/v4";
+
+const result = await okfetch("https://example.com/events", {
+  outputSchema: z.object({
+    id: z.number(),
+    message: z.string(),
+  }),
+  stream: true,
+});
+
+result.match({
+  err: (error) => console.error("Stream setup failed:", error._tag),
+  ok: async (stream) => {
+    const reader = stream.getReader();
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      // value is typed as { id: number; message: string }
+      console.log(value.id, value.message);
+    }
+  },
+});
+```
+
+When `stream: true`, the `Result` success value is a `ReadableStream<T>` where `T` is inferred from `outputSchema` (or `unknown` if no schema is provided).
+
+## How SSE chunks are parsed
+
+`okfetch` reads the response body as a stream of UTF-8 text and splits it on newline boundaries. Each line that starts with `data:` is processed:
+
+1. The `data:` prefix is stripped and the remaining content is trimmed.
+2. Lines with empty content or the sentinel value `[DONE]` are skipped.
+3. If `outputSchema` is provided, the content is parsed as JSON and validated against the schema.
+4. If `outputSchema` is absent, the raw string content is emitted as-is.
+
+```
+data: {"id": 1, "message": "hello"}  →  { id: 1, message: "hello" }
+data: {"id": 2, "message": "world"}  →  { id: 2, message: "world" }
+data: [DONE]                          →  (skipped, stream closes)
+```
+
+<Note>
+  Lines that do not start with `data:` (such as SSE `event:`, `id:`, or comment lines starting with `:`) are silently ignored.
+</Note>
+
+## Per-chunk validation
+
+When `outputSchema` is set alongside `stream: true`, each chunk is validated independently before being enqueued. If a chunk fails validation:
+
+- A `ValidationError` with `type: "output"` is passed to `controller.error()`, which closes the stream with an error.
+- The reader will throw when it encounters the bad chunk.
+
+```typescript
+const result = await okfetch("https://example.com/events", {
+  outputSchema: z.object({
+    id: z.number(),
+    message: z.string(),
+  }),
+  stream: true,
+});
+
+if (result.isOk()) {
+  const reader = result.value.getReader();
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      console.log(value);
+    }
+  } catch (error) {
+    // error is a ValidationError if a chunk failed schema validation
+    console.error("Stream chunk validation failed", error);
+  }
+}
+```
+
+Disable per-chunk validation while keeping `outputSchema` for type inference by setting `validateOutput: false`:
+
+```typescript
+await okfetch("https://example.com/events", {
+  outputSchema: chunkSchema,
+  stream: true,
+  validateOutput: false, // parse JSON but skip Zod check per chunk
+});
+```
+
+## Streaming in `@okfetch/api`
+
+Set `stream: true` at the endpoint definition level to make the generated client method return a `ReadableStream`:
+
+```typescript
+import { createApi, createEndpoints } from "@okfetch/api";
+import { z } from "zod/v4";
+
+const chunkSchema = z.object({
+  delta: z.string(),
+  index: z.number(),
+});
+
+const endpoints = createEndpoints({
+  completions: {
+    stream: {
+      method: "POST",
+      output: chunkSchema,
+      path: "/completions",
+      stream: true,
+    },
+  },
+});
+
+const api = createApi({
+  baseURL: "https://api.example.com",
+  endpoints,
+});
+
+const result = await api.completions.stream();
+// result is Result<ReadableStream<{ delta: string; index: number }>, ...>
+```
+
+The endpoint-level `stream: true` maps to the same `stream: true` option on the underlying `okfetch()` call. `output` is used as `outputSchema` for per-chunk validation.
+
+## Success type when streaming
+
+The `OkfetchSuccess` type is conditional on the `stream` option:
+
+```typescript
+type OkfetchSuccess<
+  Options extends OkfetchOptions,
+  TRes = StreamChunkValue<Options>,
+> = Options["stream"] extends true ? ReadableStream<TRes> : TRes;
+```
+
+When `stream: true`, you receive a `ReadableStream<TRes>`. When `stream` is absent or `false`, you receive `TRes` directly.
+
+## Cancelling a stream
+
+Call `reader.cancel()` or cancel the underlying stream to release the response body reader:
+
+```typescript
+if (result.isOk()) {
+  const reader = result.value.getReader();
+
+  // Read some chunks...
+  const { value: firstChunk } = await reader.read();
+  console.log(firstChunk);
+
+  // Cancel early
+  await reader.cancel();
+}
+```
+
+<Tip>
+  Cancelling the reader calls `reader.cancel()` on the underlying response body reader, which is important for releasing the network connection.
+</Tip>

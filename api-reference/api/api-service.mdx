@@ -1,0 +1,131 @@
+---
+title: "ApiService"
+description: "Mixin for building class-based typed API services from an endpoint tree."
+---
+
+`ApiService` is a class factory that returns a base class you can extend to
+build a typed, class-based wrapper around a generated API client. It is an
+alternative to calling `createApi()` directly when you prefer to organise
+business logic inside a class.
+
+## Function signature
+
+```typescript
+function ApiService<TTree extends EndpointTree, TGlobalError = unknown>(
+  endpoints: TTree,
+  errorSchema?: ZodType<TGlobalError>
+): ApiServiceClass<TTree, TGlobalError>
+```
+
+`ApiService(endpoints)` returns a constructor. Extend the returned constructor
+with `class MyService extends ApiService(endpoints)`.
+
+## Constructor
+
+The class returned by `ApiService()` takes a single constructor argument:
+
+<ParamField path="options" type="Omit<CreateApiOptions<TTree, TGlobalError>, 'endpoints' | 'errorSchema'>" required>
+  All `createApi()` options except `endpoints` and `errorSchema`, which are
+  already bound when you call `ApiService(endpoints, errorSchema)`. At minimum
+  you must provide `baseURL`.
+</ParamField>
+
+## Instance property
+
+<ResponseField name="api" type="ApiClient<TTree, TGlobalError>">
+  Read-only property exposing the generated API client. Fully typed based on
+  the endpoint tree passed to `ApiService()`.
+</ResponseField>
+
+## Basic example
+
+```typescript
+import { ApiService, createEndpoints } from "@okfetch/api";
+import { z } from "zod/v4";
+
+const endpoints = createEndpoints({
+  posts: {
+    getById: {
+      method: "GET",
+      path: "/posts/:id",
+      params: z.object({ id: z.number() }),
+      output: z.object({ id: z.number(), title: z.string(), body: z.string() }),
+    },
+    create: {
+      method: "POST",
+      path: "/posts",
+      body: z.object({
+        title: z.string().min(1),
+        body: z.string(),
+        userId: z.number(),
+      }),
+      output: z.object({ id: z.number(), title: z.string() }),
+    },
+  },
+});
+
+class BlogService extends ApiService(endpoints) {
+  constructor() {
+    super({ baseURL: "https://jsonplaceholder.typicode.com" });
+  }
+
+  async getPost(id: number) {
+    const result = await this.api.posts.getById({ params: { id } });
+    if (!result.ok) {
+      throw new Error(`Failed to fetch post: ${result.error.message}`);
+    }
+    return result.value;
+  }
+
+  async createPost(data: { title: string; body: string; userId: number }) {
+    const result = await this.api.posts.create({ body: data });
+    if (!result.ok) {
+      throw new Error(`Failed to create post: ${result.error.message}`);
+    }
+    return result.value;
+  }
+}
+
+const blog = new BlogService();
+const post = await blog.getPost(1);
+```
+
+## With a global error schema
+
+Pass a Zod schema as the second argument to `ApiService()` to type error
+response bodies across all endpoints in the service:
+
+```typescript
+import { ApiService, createEndpoints } from "@okfetch/api";
+import { z } from "zod/v4";
+
+const apiErrorSchema = z.object({
+  code: z.string(),
+  message: z.string(),
+});
+
+class AuthService extends ApiService(endpoints, apiErrorSchema) {
+  constructor() {
+    super({
+      baseURL: "https://api.example.com",
+      headers: { "x-client": "web-app" },
+      timeout: 5000,
+    });
+  }
+}
+```
+
+## When to use `ApiService` vs `createApi()`
+
+Use `createApi()` when:
+
+- You prefer a functional style.
+- You want a shared client used across multiple modules.
+- You are creating a thin adapter without additional business logic.
+
+Use `ApiService` when:
+
+- You prefer a class-based architecture.
+- You want to co-locate business logic with request methods in a single class.
+- You are extending service functionality with additional methods on top of the
+  generated client.

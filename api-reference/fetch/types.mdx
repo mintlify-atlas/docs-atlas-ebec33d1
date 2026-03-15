@@ -1,0 +1,375 @@
+---
+title: "Types"
+description: "All exported TypeScript types from the @okfetch/fetch package."
+---
+
+All types listed below are re-exported from `@okfetch/fetch`.
+
+---
+
+## `OkfetchOptions`
+
+The options object accepted by `okfetch`. See the [Options reference](/api-reference/fetch/options) for a full description of every field.
+
+```typescript
+type OkfetchOptions = Omit<RequestInit, "body" | "headers"> & {
+  method?: Method;
+  headers?: Record<string, string>;
+  auth?: Auth;
+  outputSchema?: ZodType;
+  apiErrorDataSchema?: ZodType;
+  baseURL?: string;
+  params?: Record<string, string | number | boolean>;
+  query?: Record<
+    string,
+    string | number | boolean | (string | number | boolean)[]
+  >;
+  body?: unknown;
+  fetch?: OkfetchFetch;
+  timeout?: number;
+  stream?: boolean;
+  validateOutput?: boolean;
+  shouldValidateError?: (statusCode: number) => boolean;
+  plugins?: OkfetchPlugin[];
+  retry?: RetryOptions;
+};
+```
+
+---
+
+## `OkfetchError`
+
+A discriminated union of all error classes that `okfetch` can return inside the `Result`.
+
+```typescript
+type OkfetchError<TErr> =
+  | FetchError
+  | ApiError<TErr>
+  | ParseError
+  | PluginError
+  | ValidationError
+  | TimeoutError;
+```
+
+Each member has a `_tag` string field you can use to narrow the type:
+
+```typescript
+result.match({
+  err: (error) => {
+    switch (error._tag) {
+      case "FetchError":      /* error is FetchError */; break;
+      case "ApiError":        /* error is ApiError<TErr> */; break;
+      case "ParseError":      /* error is ParseError */; break;
+      case "PluginError":     /* error is PluginError */; break;
+      case "ValidationError": /* error is ValidationError */; break;
+      case "TimeoutError":    /* error is TimeoutError */; break;
+    }
+  },
+  ok: (data) => console.log(data),
+});
+```
+
+See the [Errors reference](/api-reference/fetch/errors) for each class's fields.
+
+---
+
+## `OkfetchFetch`
+
+The type for a custom `fetch` implementation. Matches the standard `fetch` signature.
+
+```typescript
+type OkfetchFetch = (
+  input: string | URL | Request,
+  init?: RequestInit
+) => Promise<Response>;
+```
+
+Passed via the `fetch` option to override the default `globalThis.fetch`:
+
+```typescript
+const result = await okfetch(url, { fetch: myCustomFetch });
+```
+
+---
+
+## `OkfetchPlugin`
+
+The interface for a lifecycle plugin.
+
+```typescript
+type OkfetchPlugin<TData = unknown, TErr = unknown> = {
+  /** Unique name for the plugin. */
+  name: string;
+  /** Semantic version string. */
+  version: string;
+  /** Optional init hook — called once before the request is built. */
+  init?:
+    | ((input: OkfetchPluginInitInput) => OkfetchPluginInitInput | undefined)
+    | ((input: OkfetchPluginInitInput) => Promise<OkfetchPluginInitInput | undefined>);
+  /** Optional lifecycle hooks. */
+  hooks?: OkfetchPluginHooks<TData, TErr>;
+};
+```
+
+<ResponseField name="name" type="string" required>
+  A unique identifier for the plugin used in error messages.
+</ResponseField>
+
+<ResponseField name="version" type="string" required>
+  Semantic version string (e.g. `"1.0.0"`).
+</ResponseField>
+
+<ResponseField name="init" type="function">
+  Called once at the start of `okfetch`, before the request context is built.
+  Receives `{ url: string, options: OkfetchOptions }` and may return a modified
+  copy or `undefined` to leave input unchanged.
+</ResponseField>
+
+<ResponseField name="hooks" type="OkfetchPluginHooks">
+  Lifecycle hook callbacks. See `OkfetchPluginHooks` below.
+</ResponseField>
+
+### Example
+
+```typescript
+import type { OkfetchPlugin } from "@okfetch/fetch";
+
+const loggingPlugin: OkfetchPlugin = {
+  name: "logger",
+  version: "1.0.0",
+  hooks: {
+    onRequest(context) {
+      console.log("->", context.method, context.url.toString());
+      return context;
+    },
+    onFail(_context, _response, error) {
+      console.error(error._tag, error.message);
+    },
+  },
+};
+```
+
+---
+
+## `OkfetchPluginHooks`
+
+The hooks interface available inside an `OkfetchPlugin`. All hooks are optional.
+
+```typescript
+type OkfetchPluginHooks<TData = unknown, TErr = unknown> = {
+  onRequest?:
+    | ((context: OkfetchRequestContext) => OkfetchRequestContext | undefined)
+    | ((context: OkfetchRequestContext) => Promise<OkfetchRequestContext | undefined>);
+  onResponse?:
+    | ((context: OkfetchRequestContext, response: Response) => Response | undefined)
+    | ((context: OkfetchRequestContext, response: Response) => Promise<Response | undefined>);
+  onSuccess?:
+    | ((context: OkfetchRequestContext, response: Response, data: TData) => void)
+    | ((context: OkfetchRequestContext, response: Response, data: TData) => Promise<void>);
+  onFail?:
+    | ((context: OkfetchRequestContext, response: Response | undefined, error: OkfetchError<TErr>) => void)
+    | ((context: OkfetchRequestContext, response: Response | undefined, error: OkfetchError<TErr>) => Promise<void>);
+  onRetry?:
+    | ((context: OkfetchRequestContext, response: Response | undefined, error: RetryableOkfetchError, attempt: number) => void)
+    | ((context: OkfetchRequestContext, response: Response | undefined, error: RetryableOkfetchError, attempt: number) => Promise<void>);
+};
+```
+
+<ResponseField name="onRequest" type="function">
+  Called immediately before the HTTP request is sent. Receives the fully-built
+  `OkfetchRequestContext` (URL, method, headers, body, signal). Return a modified
+  context to override headers or other fields, or `undefined` to leave it unchanged.
+  Errors thrown here produce a `PluginError`.
+</ResponseField>
+
+<ResponseField name="onResponse" type="function">
+  Called immediately after a response is received, before the body is read or
+  validated. Return a modified `Response` to override it, or `undefined` to leave
+  it unchanged. Errors thrown here produce a `PluginError`.
+</ResponseField>
+
+<ResponseField name="onSuccess" type="function">
+  Called after a successful response is fully parsed and validated. Receives the
+  final data value. Return value is ignored. Errors thrown here are silently swallowed.
+</ResponseField>
+
+<ResponseField name="onFail" type="function">
+  Called whenever the request ends in an error (any `OkfetchError`). The `response`
+  argument is `undefined` for transport-level errors. Return value is ignored.
+  Errors thrown here are silently swallowed.
+</ResponseField>
+
+<ResponseField name="onRetry" type="function">
+  Called before each retry attempt. Receives the current attempt number (0-indexed).
+  Return value is ignored. Errors thrown here are silently swallowed.
+</ResponseField>
+
+---
+
+## `OkfetchSuccess<T>`
+
+The success value type returned inside `Result.ok(...)`. The resolved type depends on whether `stream` is enabled.
+
+```typescript
+type StreamChunkValue<Options extends OkfetchOptions> =
+  Options["outputSchema"] extends ZodType
+    ? Infer<Options["outputSchema"]>
+    : unknown;
+
+type OkfetchSuccess<
+  Options extends OkfetchOptions,
+  TRes = StreamChunkValue<Options>,
+> = Options["stream"] extends true ? ReadableStream<TRes> : TRes;
+```
+
+- When `stream: true` — resolves to `ReadableStream<TRes>`
+- When `stream` is absent or `false` — resolves to `TRes`, which is inferred from `outputSchema` when provided
+
+---
+
+## `Method`
+
+All HTTP method strings accepted by the `method` option.
+
+```typescript
+type NonBodyMethods = "HEAD" | "OPTIONS";
+type BodyMethods    = "GET" | "POST" | "PUT" | "DELETE" | "PATCH";
+type Method         = BodyMethods | NonBodyMethods;
+```
+
+`HEAD` and `OPTIONS` requests never include a body even when `body` is set.
+
+---
+
+## `RetryOptions`
+
+Configuration for automatic request retries. Three strategies are supported — each is a distinct type variant.
+
+```typescript
+type RetryOptions =
+  | FixedRetryOptions
+  | LinearRetryOptions
+  | ExponentialRetryOptions;
+```
+
+### `strategy: "fixed"`
+
+```typescript
+type FixedRetryOptions = {
+  strategy: "fixed";
+  /** Maximum number of retry attempts. */
+  attempts: number;
+  /** Delay in milliseconds between retries. Defaults to 0. */
+  delay?: number;
+  /**
+   * Optional callback to decide whether a given error should be retried.
+   * Defaults to retrying FetchError, TimeoutError, and ApiError with status >= 500.
+   */
+  shouldRetry?: (error: RetryableOkfetchError) => boolean;
+};
+```
+
+### `strategy: "linear"`
+
+```typescript
+type LinearRetryOptions = {
+  strategy: "linear";
+  /** Maximum number of retry attempts. */
+  attempts: number;
+  /** Delay for the first retry in milliseconds. Defaults to 100. */
+  initialDelay?: number;
+  /** Amount added to the delay on each subsequent attempt in milliseconds. Defaults to 100. */
+  step?: number;
+  /** Maximum delay in milliseconds. No cap if omitted. */
+  maxDelay?: number;
+  /** Optional callback to decide whether a given error should be retried. */
+  shouldRetry?: (error: RetryableOkfetchError) => boolean;
+};
+```
+
+### `strategy: "exponential"`
+
+```typescript
+type ExponentialRetryOptions = {
+  strategy: "exponential";
+  /** Maximum number of retry attempts. */
+  attempts: number;
+  /** Initial delay in milliseconds for the first retry. Defaults to 100. */
+  initialDelay?: number;
+  /** Multiplier applied to the delay on each subsequent attempt. Defaults to 2. */
+  factor?: number;
+  /** Maximum delay in milliseconds. No cap if omitted. */
+  maxDelay?: number;
+  /** Optional callback to decide whether a given error should be retried. */
+  shouldRetry?: (error: RetryableOkfetchError) => boolean;
+};
+```
+
+### Retry behavior
+
+By default the following errors are retried:
+- `FetchError` — network-level failures
+- `TimeoutError` — request timeouts
+- `ApiError` with `statusCode >= 500` — server errors
+
+All other error types (`ParseError`, `ValidationError`, `PluginError`) are never retried automatically.
+
+```typescript
+// Custom retry predicate
+await okfetch(url, {
+  retry: {
+    attempts: 5,
+    initialDelay: 200,
+    strategy: "exponential",
+    shouldRetry: (error) =>
+      error._tag === "ApiError" && error.statusCode === 429,
+  },
+});
+```
+
+---
+
+## `Auth`
+
+The authentication configuration union type. Sets the `Authorization` request header automatically.
+
+```typescript
+type Auth =
+  | { type: "basic";  username: string; password: string }
+  | { type: "bearer"; token: string }
+  | { type: "custom"; prefix: string;  value: string };
+```
+
+<ResponseField name="type" type='"basic" | "bearer" | "custom"' required>
+  Selects the auth scheme:
+  - `"basic"` — sets `Authorization: Basic <base64(username:password)>`
+  - `"bearer"` — sets `Authorization: Bearer <token>`
+  - `"custom"` — sets `Authorization: <prefix> <value>`
+</ResponseField>
+
+### `type: "basic"`
+
+```typescript
+await okfetch(url, {
+  auth: { type: "basic", username: "alice", password: "s3cr3t" },
+});
+// Authorization: Basic YWxpY2U6czNjcjN0
+```
+
+### `type: "bearer"`
+
+```typescript
+await okfetch(url, {
+  auth: { type: "bearer", token: process.env.API_TOKEN ?? "" },
+});
+// Authorization: Bearer <token>
+```
+
+### `type: "custom"`
+
+```typescript
+await okfetch(url, {
+  auth: { type: "custom", prefix: "ApiKey", value: process.env.API_KEY ?? "" },
+});
+// Authorization: ApiKey <value>
+```

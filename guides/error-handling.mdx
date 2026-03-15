@@ -1,0 +1,340 @@
+---
+title: "Error Handling"
+description: "A comprehensive guide to every error type in okfetch and how to handle them with Result."
+---
+
+okfetch never throws expected HTTP, parsing, timeout, or validation failures from the request API itself. Instead, every failure is returned as a typed error inside a `Result` value from the [`better-result`](https://github.com/dmmulroy/better-result) library.
+
+This means you can handle errors with explicit data-driven branching instead of `try/catch`.
+
+## The Six Error Types
+
+<CardGroup cols={2}>
+  <Card title="FetchError" icon="wifi-slash">
+    A network-level failure — the request never completed. Wraps the underlying cause.
+  </Card>
+  <Card title="TimeoutError" icon="clock">
+    The request exceeded the configured `timeout` milliseconds before a response arrived.
+  </Card>
+  <Card title="ApiError" icon="triangle-exclamation">
+    The server returned a non-2xx status code. Carries `statusCode`, `statusText`, and optionally a parsed `data` payload.
+  </Card>
+  <Card title="ParseError" icon="file-slash">
+    The response body could not be read or parsed as JSON.
+  </Card>
+  <Card title="ValidationError" icon="shield-exclamation">
+    A Zod schema check failed on the request or response. The `type` field identifies which boundary failed.
+  </Card>
+  <Card title="PluginError" icon="plug">
+    A plugin threw an unhandled error during the `init`, `onRequest`, or `onResponse` hook.
+  </Card>
+</CardGroup>
+
+## Tagged Error Discrimination
+
+Every error carries a `_tag` string literal that uniquely identifies its class. Use it to narrow the type inside a union:
+
+```typescript
+import { okfetch } from "@okfetch/fetch";
+
+const result = await okfetch("https://api.example.com/me", {
+  outputSchema: z.object({ id: z.string() }),
+});
+
+if (result.isErr()) {
+  const error = result.error;
+
+  switch (error._tag) {
+    case "FetchError":
+      console.error("Network failure:", error.message);
+      break;
+    case "TimeoutError":
+      console.error(`Timed out after ${error.timout} ms`);
+      break;
+    case "ApiError":
+      console.error(`HTTP ${error.statusCode}: ${error.statusText}`);
+      break;
+    case "ParseError":
+      console.error("Could not parse response:", error.message);
+      break;
+    case "ValidationError":
+      console.error(`Schema failed at ${error.type}:`, error.zodError.message);
+      break;
+    case "PluginError":
+      console.error(`Plugin "${error.pluginName}" failed in ${error.hook}`);
+      break;
+  }
+}
+```
+
+## Pattern Matching with `.match()`
+
+`.match()` is the idiomatic way to branch on success and failure together:
+
+```typescript
+result.match({
+  err: (error) => console.error(error._tag, error.message),
+  ok: (data) => console.log(data),
+});
+```
+
+You can also transform the result without side effects:
+
+```typescript
+const name = result.match({
+  err: () => "Unknown",
+  ok: (user) => user.name,
+});
+```
+
+## Conditional Handling with `.isOk()` / `.isErr()`
+
+When you only care about one branch:
+
+```typescript
+if (result.isOk()) {
+  // result.value is the typed success payload
+  console.log(result.value.title);
+}
+
+if (result.isErr()) {
+  // result.error is the typed OkfetchError union
+  console.error(result.error._tag);
+}
+```
+
+## `FetchError`
+
+Produced when `fetch` itself rejects — for example, the host is unreachable or the connection was reset.
+
+```typescript
+import type { FetchError } from "@okfetch/fetch";
+
+result.match({
+  err: (error) => {
+    if (error._tag === "FetchError") {
+      // error.message: string
+      // error.cause: unknown — the original rejection value
+      console.error("Network error:", error.message, error.cause);
+    }
+  },
+  ok: (data) => console.log(data),
+});
+```
+
+<Note>
+  `FetchError`, `TimeoutError`, and `ApiError` with status `>= 500` are automatically retried when a `retry` option is configured. You can override this with a custom `shouldRetry` callback.
+</Note>
+
+## `TimeoutError`
+
+Produced when the request is aborted by the internal `AbortController` because `timeout` milliseconds elapsed. The `timout` field (note the spelling in the source) carries the configured value.
+
+```typescript
+import { okfetch } from "@okfetch/fetch";
+
+const result = await okfetch("https://api.example.com/slow", {
+  timeout: 3000,
+});
+
+if (result.isErr() && result.error._tag === "TimeoutError") {
+  console.error(`Request timed out after ${result.error.timout} ms`);
+}
+```
+
+## `ApiError`
+
+Produced when the server returns a non-2xx HTTP status. It always carries `statusCode` and `statusText`. The optional `data` field is populated when `apiErrorDataSchema` is provided and `shouldValidateError` returns `true` for the status code.
+
+```typescript
+import { validateClientErrors } from "@okfetch/fetch";
+import { z } from "zod/v4";
+
+const result = await okfetch("https://api.example.com/protected", {
+  auth: { type: "bearer", token: "" },
+  apiErrorDataSchema: z.object({
+    code: z.string(),
+    message: z.string(),
+  }),
+  shouldValidateError: validateClientErrors,
+});
+
+result.match({
+  err: (error) => {
+    if (error._tag === "ApiError") {
+      console.error(`HTTP ${error.statusCode}: ${error.statusText}`);
+      if (error.data) {
+        // error.data is typed as { code: string; message: string }
+        console.error(`API error code: ${error.data.code}`);
+      }
+    }
+  },
+  ok: (data) => console.log(data),
+});
+```
+
+`validateClientErrors` matches `4xx` responses. `validateAllErrors` matches both `4xx` and `5xx`.
+
+## `ParseError`
+
+Produced when the response body cannot be read or cannot be parsed as JSON. This is distinct from a validation failure — the raw text itself is malformed.
+
+```typescript
+result.match({
+  err: (error) => {
+    if (error._tag === "ParseError") {
+      // error.message: string
+      // error.cause: unknown
+      console.error("Failed to parse response body:", error.message);
+    }
+  },
+  ok: (data) => console.log(data),
+});
+```
+
+## `ValidationError`
+
+Produced when a Zod schema check fails. The `type` field identifies which boundary the failure occurred at:
+
+| `type` | When it fires |
+|---|---|
+| `"output"` | `outputSchema` did not match the successful response body |
+| `"error"` | `apiErrorDataSchema` did not match the error response body |
+| `"body"` | `@okfetch/api` request body did not match the endpoint's `body` schema |
+| `"query"` | `@okfetch/api` query object did not match the endpoint's `query` schema |
+| `"params"` | `@okfetch/api` params object did not match the endpoint's `params` schema |
+
+```typescript
+import { okfetch } from "@okfetch/fetch";
+import { z } from "zod/v4";
+
+const result = await okfetch("https://jsonplaceholder.typicode.com/todos/1", {
+  outputSchema: z.object({
+    id: z.number(),
+    title: z.string(),
+    completed: z.boolean(),
+    // This extra required field will cause a validation failure:
+    priority: z.enum(["high", "medium", "low"]),
+  }),
+});
+
+result.match({
+  err: (error) => {
+    if (error._tag === "ValidationError") {
+      console.error(`Validation failed at: ${error.type}`);
+      // error.zodError is the full ZodError with .issues, .format(), etc.
+      console.error(error.zodError.issues);
+    }
+  },
+  ok: (data) => console.log(data),
+});
+```
+
+### Request-Side Validation (`@okfetch/api`)
+
+When using `@okfetch/api`, schema mismatches on `body`, `params`, or `query` produce a `ValidationError` **before** the network request is sent:
+
+```typescript
+import { createApi, createEndpoints } from "@okfetch/api";
+import { z } from "zod/v4";
+
+const endpoints = createEndpoints({
+  todos: {
+    get: {
+      method: "GET",
+      output: z.object({ id: z.number(), title: z.string() }),
+      params: z.object({ id: z.number() }),
+      path: "/todos/:id",
+    },
+  },
+});
+
+const api = createApi({
+  baseURL: "https://jsonplaceholder.typicode.com",
+  endpoints,
+});
+
+// Passing a string where a number is expected:
+const result = await api.todos.get({ params: { id: "abc" as any } });
+
+if (result.isErr() && result.error._tag === "ValidationError") {
+  console.error(result.error.type);    // "params"
+  console.error(result.error.message); // "Endpoint params did not match schema"
+}
+```
+
+## `PluginError`
+
+Produced when a plugin throws an unhandled error during the `init`, `onRequest`, or `onResponse` hooks. Errors thrown in observer-only hooks (`onSuccess`, `onFail`, `onRetry`) are silently swallowed so they cannot mask the original request result.
+
+```typescript
+import type { OkfetchPlugin } from "@okfetch/fetch";
+
+const badPlugin: OkfetchPlugin = {
+  name: "broken-plugin",
+  version: "1.0.0",
+  hooks: {
+    onRequest(_context) {
+      throw new Error("Something went wrong in the plugin");
+    },
+  },
+};
+
+const result = await okfetch("https://api.example.com/me", {
+  plugins: [badPlugin],
+});
+
+result.match({
+  err: (error) => {
+    if (error._tag === "PluginError") {
+      console.error(`Plugin: ${error.pluginName}`);
+      console.error(`Hook: ${error.hook}`);
+      console.error(`Message: ${error.message}`);
+    }
+  },
+  ok: (data) => console.log(data),
+});
+```
+
+<Warning>
+  Errors thrown inside `onSuccess`, `onFail`, and `onRetry` are intentionally swallowed. Only `init`, `onRequest`, and `onResponse` can produce a `PluginError` that surfaces in the `Result`.
+</Warning>
+
+## Handling Structured API Error Bodies
+
+For APIs that return structured JSON bodies on failure (e.g. `{ code: "NOT_FOUND", message: "User not found" }`), use `apiErrorDataSchema` together with a `shouldValidateError` guard:
+
+```typescript
+import { validateClientErrors, validateAllErrors } from "@okfetch/fetch";
+import { z } from "zod/v4";
+
+const apiErrorSchema = z.object({
+  code: z.string(),
+  message: z.string(),
+  details: z.array(z.string()).optional(),
+});
+
+const result = await okfetch("https://api.example.com/users/999", {
+  apiErrorDataSchema: apiErrorSchema,
+  shouldValidateError: validateClientErrors, // only parse 4xx bodies
+});
+
+result.match({
+  err: (error) => {
+    if (error._tag === "ApiError" && error.data) {
+      // error.data is typed as { code: string; message: string; details?: string[] }
+      console.error(`[${error.data.code}] ${error.data.message}`);
+      if (error.data.details) {
+        for (const detail of error.data.details) {
+          console.error(`  - ${detail}`);
+        }
+      }
+    }
+  },
+  ok: (user) => console.log(user),
+});
+```
+
+<Note>
+  If `apiErrorDataSchema` is provided but the error body does not parse successfully, the `ApiError` will still be returned — `data` will simply be `undefined` rather than producing a secondary `ValidationError`.
+</Note>

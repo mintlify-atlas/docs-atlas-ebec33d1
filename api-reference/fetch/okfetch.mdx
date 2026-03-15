@@ -1,0 +1,203 @@
+---
+title: "okfetch"
+description: "The main request function of the @okfetch/fetch package."
+---
+
+`okfetch` is the core function of `@okfetch/fetch`. It wraps the standard `fetch` API and returns a `Result` instead of throwing, giving you explicit, type-safe error handling.
+
+## Function signature
+
+```typescript
+function okfetch<Options extends OkfetchOptions = OkfetchOptions>(
+  url: string,
+  options: Options
+): Promise<
+  Result<
+    OkfetchSuccess<
+      Options,
+      Options["outputSchema"] extends ZodType
+        ? Infer<Options["outputSchema"]>
+        : unknown
+    >,
+    OkfetchError<
+      Options["apiErrorDataSchema"] extends ZodType
+        ? Infer<Options["apiErrorDataSchema"]>
+        : unknown
+    >
+  >
+>;
+```
+
+Overloads are also available for explicit generic type parameters and for streaming responses:
+
+```typescript
+// Explicit generics
+function okfetch<TRes = unknown, TErr = unknown>(
+  url: string,
+  options: OkfetchOptions
+): Promise<Result<TRes, OkfetchError<TErr>>>;
+
+// Streaming
+function okfetch<TRes = unknown, TErr = unknown>(
+  url: string,
+  options: OkfetchOptions & { stream: true }
+): Promise<Result<ReadableStream<TRes>, OkfetchError<TErr>>>;
+```
+
+## Parameters
+
+<ParamField path="url" type="string" required>
+  The URL to send the request to. Can be a fully qualified URL or a path relative to `baseURL`.
+  Path parameters in the form `:name` are substituted from the `params` option.
+
+  ```typescript
+  // Fully qualified
+  await okfetch("https://api.example.com/users", { method: "GET" });
+
+  // With baseURL and path params
+  await okfetch("/users/:id", {
+    baseURL: "https://api.example.com",
+    params: { id: 42 },
+  });
+  ```
+</ParamField>
+
+<ParamField path="options" type="OkfetchOptions" required>
+  Request configuration. Accepts all standard `RequestInit` fields plus okfetch-specific options.
+  See the [Options reference](/api-reference/fetch/options) for every field.
+</ParamField>
+
+## Return value
+
+`okfetch` returns a `Promise<Result<TSuccess, TError>>` from the `better-result` library. It never throws for expected HTTP, timeout, parsing, or validation failures — those are captured inside the `Result`.
+
+```typescript
+const result = await okfetch("https://api.example.com/users/1", {
+  outputSchema: userSchema,
+});
+
+// Pattern-match on the result
+result.match({
+  ok: (user) => console.log(user.name),
+  err: (error) => console.error(error._tag, error.message),
+});
+
+// Or check the type first
+if (result.isOk()) {
+  console.log(result.value);
+} else {
+  console.error(result.error);
+}
+```
+
+## `validateClientErrors`
+
+A preset `shouldValidateError` function that tells okfetch to parse the error body for 4xx responses.
+
+```typescript
+export const validateClientErrors = (statusCode: number): boolean =>
+  statusCode >= 400 && statusCode < 500;
+```
+
+Pass it to `shouldValidateError` together with `apiErrorDataSchema` to get a typed `data` field on `ApiError` for client errors:
+
+```typescript
+import { okfetch, validateClientErrors } from "@okfetch/fetch";
+import { z } from "zod/v4";
+
+const result = await okfetch("https://api.example.com/me", {
+  apiErrorDataSchema: z.object({
+    code: z.string(),
+    message: z.string(),
+  }),
+  shouldValidateError: validateClientErrors,
+});
+```
+
+## `validateAllErrors`
+
+A preset `shouldValidateError` function that tells okfetch to parse the error body for any non-2xx response (4xx and 5xx).
+
+```typescript
+export const validateAllErrors = (statusCode: number): boolean =>
+  statusCode >= 400;
+```
+
+Use it when server errors also return structured bodies:
+
+```typescript
+import { okfetch, validateAllErrors } from "@okfetch/fetch";
+import { z } from "zod/v4";
+
+const result = await okfetch("https://api.example.com/me", {
+  apiErrorDataSchema: z.object({ error: z.string() }),
+  shouldValidateError: validateAllErrors,
+});
+```
+
+## Examples
+
+### Basic GET with schema validation
+
+```typescript
+import { okfetch } from "@okfetch/fetch";
+import { z } from "zod/v4";
+
+const todoSchema = z.object({
+  completed: z.boolean(),
+  id: z.number(),
+  title: z.string(),
+  userId: z.number(),
+});
+
+const result = await okfetch("https://jsonplaceholder.typicode.com/todos/1", {
+  outputSchema: todoSchema,
+});
+
+result.match({
+  err: (error) => console.error(error._tag, error.message),
+  ok: (todo) => console.log(todo.title),
+});
+```
+
+### POST with auth and retry
+
+```typescript
+const result = await okfetch("https://api.example.com/posts", {
+  auth: { type: "bearer", token: process.env.API_TOKEN ?? "" },
+  body: { content: "Hello world", title: "My post" },
+  method: "POST",
+  outputSchema: z.object({ id: z.string() }),
+  retry: { attempts: 3, initialDelay: 200, strategy: "exponential" },
+});
+```
+
+### Handling each error type
+
+```typescript
+result.match({
+  err: (error) => {
+    switch (error._tag) {
+      case "ApiError":
+        console.error(error.statusCode, error.data);
+        break;
+      case "FetchError":
+        console.error("Network failure:", error.message);
+        break;
+      case "TimeoutError":
+        console.error("Timed out after", error.timout, "ms");
+        break;
+      case "ValidationError":
+        console.error("Schema mismatch:", error.type, error.zodError);
+        break;
+      case "ParseError":
+        console.error("Could not parse body:", error.message);
+        break;
+      case "PluginError":
+        console.error("Plugin failed:", error.pluginName, error.hook);
+        break;
+    }
+  },
+  ok: (data) => console.log(data),
+});
+```

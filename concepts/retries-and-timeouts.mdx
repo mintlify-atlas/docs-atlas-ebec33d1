@@ -1,0 +1,202 @@
+---
+title: "Retries and timeouts"
+description: "Built-in retry strategies with configurable backoff and per-request or global timeout support."
+---
+
+## Retries
+
+Pass a `retry` option to automatically re-run a request on failure. Three backoff strategies are available: `"fixed"`, `"linear"`, and `"exponential"`.
+
+### What gets retried
+
+By default, okfetch retries the following errors:
+
+- `FetchError` — network-level failures (connection refused, DNS failure, etc.)
+- `TimeoutError` — the request exceeded the configured timeout
+- `ApiError` with `statusCode >= 500` — server-side errors
+
+`ApiError` with a 4xx status code, `ValidationError`, `ParseError`, and `PluginError` are **not** retried by default.
+
+You can override this with a `shouldRetry` function on the retry config:
+
+```typescript
+await okfetch("https://api.example.com/resource", {
+  retry: {
+    attempts: 3,
+    strategy: "exponential",
+    shouldRetry: (error) => {
+      if (error._tag === "ApiError") {
+        return error.statusCode === 429; // retry on rate limit
+      }
+      return error._tag === "FetchError" || error._tag === "TimeoutError";
+    },
+  },
+});
+```
+
+### Fixed strategy
+
+Retry up to `attempts` times with the same `delay` between each attempt:
+
+```typescript
+import { okfetch } from "@okfetch/fetch";
+
+await okfetch("https://api.example.com/health", {
+  retry: {
+    attempts: 3,
+    delay: 500, // 500 ms between every retry
+    strategy: "fixed",
+  },
+});
+```
+
+| Option | Type | Default | Description |
+|--------|------|---------|-------------|
+| `attempts` | `number` | — | Maximum retry attempts |
+| `delay` | `number` | `0` | Milliseconds between each retry |
+| `shouldRetry` | `(error) => boolean` | see above | Custom retry predicate |
+
+### Linear strategy
+
+Delay increases by a fixed `step` on each attempt: `initialDelay + step * attempt`.
+
+```typescript
+await okfetch("https://api.example.com/resource", {
+  retry: {
+    attempts: 4,
+    initialDelay: 100, // 100 ms on first retry
+    maxDelay: 1000,    // cap at 1 s
+    step: 200,         // +200 ms per attempt: 100, 300, 500, 700...
+    strategy: "linear",
+  },
+});
+```
+
+| Option | Type | Default | Description |
+|--------|------|---------|-------------|
+| `attempts` | `number` | — | Maximum retry attempts |
+| `initialDelay` | `number` | `100` | Delay before the first retry (ms) |
+| `step` | `number` | `100` | Amount added to the delay per attempt (ms) |
+| `maxDelay` | `number` | none | Maximum delay cap (ms) |
+| `shouldRetry` | `(error) => boolean` | see above | Custom retry predicate |
+
+### Exponential strategy
+
+Delay is multiplied by `factor` on each attempt: `initialDelay * factor ^ attempt`.
+
+```typescript
+await okfetch("https://api.example.com/resource", {
+  retry: {
+    attempts: 5,
+    factor: 2,          // doubles each time: 100, 200, 400, 800, 1600 ms
+    initialDelay: 100,
+    maxDelay: 5000,     // cap at 5 s
+    strategy: "exponential",
+  },
+});
+```
+
+| Option | Type | Default | Description |
+|--------|------|---------|-------------|
+| `attempts` | `number` | — | Maximum retry attempts |
+| `initialDelay` | `number` | `100` | Delay before the first retry (ms) |
+| `factor` | `number` | `2` | Multiplier applied on each attempt |
+| `maxDelay` | `number` | none | Maximum delay cap (ms) |
+| `shouldRetry` | `(error) => boolean` | see above | Custom retry predicate |
+
+## Timeouts
+
+Pass `timeout` as a number of milliseconds. If the request does not complete within that window, it is aborted and the result is `Err` with a `TimeoutError`:
+
+```typescript
+const result = await okfetch("https://api.example.com/slow-endpoint", {
+  timeout: 5000, // abort after 5 seconds
+});
+
+result.match({
+  err: (error) => {
+    if (error._tag === "TimeoutError") {
+      console.error(`Timed out after ${error.timout} ms`);
+    }
+  },
+  ok: (data) => console.log(data),
+});
+```
+
+<Note>
+  `timeout` uses `AbortController` internally. If you pass your own `signal` via standard `RequestInit`, the timeout is ignored and your signal takes full control.
+</Note>
+
+## Global vs per-request configuration
+
+Both `retry` and `timeout` can be set globally on a `createApi()` client and overridden per-request via the `requestOverrides` argument:
+
+```typescript
+import { createApi, createEndpoints } from "@okfetch/api";
+
+const api = createApi({
+  baseURL: "https://api.example.com",
+  endpoints,
+  // Global defaults applied to every endpoint call:
+  retry: {
+    attempts: 3,
+    initialDelay: 200,
+    strategy: "exponential",
+  },
+  timeout: 10000,
+});
+
+// Override retry for a specific call:
+const result = await api.users.get(
+  { params: { id: 1 } },
+  { retry: { attempts: 1, strategy: "fixed" } },
+);
+```
+
+For direct `okfetch()` calls, set the options inline:
+
+```typescript
+await okfetch("https://api.example.com/users/1", {
+  retry: {
+    attempts: 3,
+    initialDelay: 200,
+    strategy: "exponential",
+  },
+  timeout: 5000,
+});
+```
+
+## The `onRetry` plugin hook
+
+Every retry triggers the `onRetry` hook on all attached plugins before the delay is applied. Use it for logging or metrics:
+
+```typescript
+import type { OkfetchPlugin } from "@okfetch/fetch";
+
+const retryLogger: OkfetchPlugin = {
+  name: "retry-logger",
+  version: "1.0.0",
+  hooks: {
+    onRetry(context, _response, error, attempt) {
+      console.warn(
+        `[retry #${attempt}] ${context.method} ${context.url} failed with ${error._tag}`,
+      );
+    },
+  },
+};
+
+await okfetch("https://api.example.com/resource", {
+  plugins: [retryLogger],
+  retry: {
+    attempts: 3,
+    initialDelay: 100,
+    strategy: "linear",
+  },
+});
+```
+
+`attempt` is 0-indexed — it is `0` on the first retry, `1` on the second, and so on.
+
+<Tip>
+  Combine `onRetry` with `onFail` to track the full lifecycle: `onRetry` fires for each retried attempt while `onFail` fires only once the final attempt fails.
+</Tip>

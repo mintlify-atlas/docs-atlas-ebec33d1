@@ -1,0 +1,72 @@
+---
+title: "Introduction"
+description: "A lightweight, type-safe TypeScript HTTP client library built around Result-based error handling, Zod validation, and a composable plugin system."
+---
+
+## What is okfetch?
+
+`okfetch` is a small family of TypeScript-first HTTP packages built around one idea: make `fetch` safer and more composable without hiding how the web platform works.
+
+All request execution returns a `Result` type via [`better-result`](https://github.com/dmmulroy/better-result), so success and failure stay explicit as data instead of being pushed into exception-based control flow.
+
+## Packages
+
+<CardGroup cols={3}>
+  <Card title="@okfetch/fetch" icon="bolt" href="/api-reference/fetch/okfetch">
+    The transport core. Direct `fetch` wrapper with runtime validation, retries, plugins, timeouts, auth, and streaming.
+  </Card>
+  <Card title="@okfetch/api" icon="code" href="/api-reference/api/create-api">
+    Typed API client generated from schema-defined endpoint trees. Best for larger applications with repeated API calls.
+  </Card>
+  <Card title="@okfetch/logger" icon="list" href="/api-reference/logger/logger">
+    A ready-made `pino` plugin you can drop into request flows for instant structured logging.
+  </Card>
+</CardGroup>
+
+## Key features
+
+<CardGroup cols={2}>
+  <Card title="Result-based error handling" icon="shield-check">
+    No thrown exceptions for HTTP errors. Use `.isOk()`, `.isErr()`, `.map()`, and `.match()` instead of try/catch.
+  </Card>
+  <Card title="Zod-powered validation" icon="check-circle">
+    Validate request inputs (`body`, `params`, `query`) and response outputs at runtime before they reach business logic.
+  </Card>
+  <Card title="Composable plugin system" icon="puzzle-piece">
+    Lifecycle hooks (`init`, `onRequest`, `onResponse`, `onSuccess`, `onFail`, `onRetry`) let you add cross-cutting concerns once and reuse them everywhere.
+  </Card>
+  <Card title="Typed API clients" icon="brackets-curly">
+    Define endpoint trees with schemas and get fully-typed generated client methods from `@okfetch/api`.
+  </Card>
+  <Card title="Retry strategies" icon="rotate">
+    Built-in `fixed`, `linear`, and `exponential` backoff — configurable globally or per request.
+  </Card>
+  <Card title="SSE streaming" icon="wave-sine">
+    First-class Server-Sent Events support with per-chunk Zod validation via `stream: true`.
+  </Card>
+</CardGroup>
+
+## How the packages fit together
+
+`@okfetch/fetch` is the transport core. It owns request execution, retries, streaming, auth, plugin execution, timeout behavior, and response parsing.
+
+`@okfetch/api` sits on top of `@okfetch/fetch`. It turns endpoint definitions into typed client methods and injects request validation based on the schemas attached to each endpoint.
+
+`@okfetch/logger` is optional sugar — a plugin package built on the public `OkfetchPlugin` interface from `@okfetch/fetch`.
+
+```
+@okfetch/logger  ──────────────────┐
+                                   ↓
+@okfetch/api  ──────────→  @okfetch/fetch  ──────────→  fetch()
+```
+
+## Get started
+
+<CardGroup cols={2}>
+  <Card title="Quickstart" icon="rocket" href="/quickstart">
+    Install okfetch and make your first typed HTTP request in minutes.
+  </Card>
+  <Card title="Core concepts" icon="book-open" href="/concepts/result-handling">
+    Understand Result types, validation, plugins, and streaming.
+  </Card>
+</CardGroup>

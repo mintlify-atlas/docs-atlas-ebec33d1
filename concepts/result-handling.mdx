@@ -1,0 +1,223 @@
+---
+title: "Result handling"
+description: "How okfetch uses the Result type from better-result to make HTTP errors explicit data instead of thrown exceptions."
+---
+
+## Why Result instead of thrown errors
+
+Most HTTP libraries throw exceptions for failed requests — network errors, non-2xx status codes, and parsing failures all become control flow. You must wrap every call in `try/catch`, and if you forget, failures silently propagate.
+
+`okfetch` takes a different approach. Every `okfetch()` call returns a `Result` from the [`better-result`](https://github.com/dmmulroy/better-result) library. A `Result` is a value that is either `Ok` (success) or `Err` (failure). Errors stay as typed data you handle explicitly — no exceptions, no surprise throws.
+
+<Note>
+  `okfetch` never throws expected HTTP, parsing, timeout, or validation failures. Only truly unexpected bugs (programmer errors) can escape the `Result`.
+</Note>
+
+## The return type
+
+Every call to `okfetch()` resolves to:
+
+```typescript
+Result<OkfetchSuccess<Options>, OkfetchError<TErr>>
+```
+
+- `OkfetchSuccess<Options>` is the parsed response data (or a `ReadableStream` when `stream: true`).
+- `OkfetchError<TErr>` is a discriminated union of all possible failure types.
+
+The full union of error types is:
+
+```typescript
+type OkfetchError<TErr> =
+  | FetchError
+  | ApiError<TErr>
+  | ParseError
+  | PluginError
+  | ValidationError
+  | TimeoutError;
+```
+
+Each member is a `TaggedError` — a class with a `_tag` string discriminant that lets you narrow the error type without `instanceof` checks.
+
+## Using Result methods
+
+`better-result` provides several methods on every `Result` value.
+
+### `.isOk()` and `.isErr()`
+
+Narrow the result to success or failure:
+
+```typescript
+import { okfetch } from "@okfetch/fetch";
+import { z } from "zod/v4";
+
+const result = await okfetch("https://api.example.com/users/1", {
+  outputSchema: z.object({ id: z.number(), name: z.string() }),
+});
+
+if (result.isOk()) {
+  console.log(result.value.name); // typed as { id: number; name: string }
+}
+
+if (result.isErr()) {
+  console.error(result.error._tag); // one of the OkfetchError tags
+}
+```
+
+### `.match()`
+
+`.match()` is the most ergonomic way to handle both branches at once. Pass an object with `ok` and `err` handlers:
+
+```typescript
+const result = await okfetch("https://jsonplaceholder.typicode.com/todos/1", {
+  outputSchema: z.object({
+    completed: z.boolean(),
+    id: z.number(),
+    title: z.string(),
+    userId: z.number(),
+  }),
+});
+
+result.match({
+  err: (error) => console.error(error._tag, error.message),
+  ok: (todo) => console.log(todo.title),
+});
+```
+
+### `.map()`
+
+Transform the success value without unpacking the `Result`. If the result is an error, `.map()` is a no-op:
+
+```typescript
+const titleResult = result.map((todo) => todo.title.toUpperCase());
+// titleResult is Result<string, OkfetchError<unknown>>
+```
+
+### `.unwrap()`
+
+Extract the success value, throwing if the result is an error. Use this only in contexts where you are certain the call succeeded (e.g., tests):
+
+```typescript
+const todo = result.unwrap();
+// Throws if result is Err
+```
+
+<Warning>
+  Avoid `.unwrap()` in production request handling. It defeats the purpose of the `Result` pattern by reintroducing thrown errors.
+</Warning>
+
+## Tagged error discrimination
+
+Every error in `OkfetchError` carries a `_tag` string you can use to branch precisely:
+
+```typescript
+result.match({
+  err: (error) => {
+    if (error._tag === "ApiError") {
+      // error is narrowed to ApiError here
+      console.error(error.statusCode, error.statusText, error.data);
+    }
+
+    if (error._tag === "TimeoutError") {
+      console.error(`Timed out after ${error.timout} ms`);
+    }
+
+    if (error._tag === "ValidationError") {
+      console.error(`Validation failed on: ${error.type}`);
+      console.error(error.zodError.issues);
+    }
+
+    if (error._tag === "FetchError") {
+      console.error("Network error:", error.message);
+    }
+
+    if (error._tag === "ParseError") {
+      console.error("Could not parse response body:", error.message);
+    }
+
+    if (error._tag === "PluginError") {
+      console.error(`Plugin "${error.pluginName}" failed at ${error.hook}`);
+    }
+  },
+  ok: (data) => console.log(data),
+});
+```
+
+## Error type reference
+
+<AccordionGroup>
+  <Accordion title="FetchError">
+    A network-level failure — the `fetch()` call itself rejected. This covers connection refused, DNS failure, and similar transport problems.
+
+    ```typescript
+    class FetchError extends TaggedError("FetchError")<{
+      readonly message: string;
+      readonly cause?: unknown;
+    }>()
+    ```
+  </Accordion>
+
+  <Accordion title="ApiError">
+    The server responded with a non-2xx status code. Carries the `statusCode`, `statusText`, raw `text`, and optionally a parsed `data` payload when `apiErrorDataSchema` is configured.
+
+    ```typescript
+    class ApiError<T = unknown> extends TaggedError("ApiError")<{
+      readonly statusCode: number;
+      readonly statusText: string;
+      readonly text?: string;
+      readonly data?: T;
+    }>()
+    ```
+  </Accordion>
+
+  <Accordion title="ParseError">
+    The response body could not be parsed (e.g., invalid JSON). Also emitted when a stream chunk fails to parse.
+
+    ```typescript
+    class ParseError extends TaggedError("ParseError")<{
+      readonly message: string;
+      readonly cause?: unknown;
+    }>()
+    ```
+  </Accordion>
+
+  <Accordion title="ValidationError">
+    A Zod schema check failed. The `type` field identifies which boundary failed.
+
+    ```typescript
+    class ValidationError extends TaggedError("ValidationError")<{
+      readonly type: "output" | "error" | "query" | "params" | "body";
+      readonly message: string;
+      readonly zodError: ZodError;
+    }>()
+    ```
+  </Accordion>
+
+  <Accordion title="TimeoutError">
+    The request exceeded the configured `timeout` in milliseconds.
+
+    ```typescript
+    class TimeoutError extends TaggedError("TimeoutError")<{
+      readonly timout: number;
+      readonly message: string;
+      readonly cause?: unknown;
+    }>()
+    ```
+  </Accordion>
+
+  <Accordion title="PluginError">
+    A plugin threw an unexpected error during `init`, `onRequest`, or `onResponse`. The original error is preserved in `cause`.
+
+    ```typescript
+    class PluginError extends TaggedError("PluginError")<{
+      readonly pluginName: string;
+      readonly hook: "init" | "onRequest" | "onResponse";
+      readonly message: string;
+      readonly cause?: unknown;
+    }>()
+    ```
+  </Accordion>
+</AccordionGroup>
+
+<Tip>
+  `onSuccess` and `onFail` plugin hooks that throw are silently swallowed — they cannot promote to a `PluginError` and will never change the request result.
+</Tip>

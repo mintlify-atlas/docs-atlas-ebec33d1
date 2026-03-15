@@ -1,80 +1,387 @@
 ---
 title: "Quickstart"
-description: "Start building awesome documentation in minutes"
+description: "Install okfetch and make your first typed HTTP request in minutes."
 ---
 
-## Get started in three steps
+## Overview
 
-Get your documentation site running locally and make your first customization.
+okfetch is a family of three composable packages. You can use just `@okfetch/fetch` for direct typed requests, or add `@okfetch/api` when you want a fully-typed client generated from endpoint definitions.
 
-### Step 1: Set up your local environment
+<CardGroup cols={3}>
+  <Card title="@okfetch/fetch" icon="bolt">
+    Direct typed requests with Zod validation, retries, plugins, and streaming.
+  </Card>
+  <Card title="@okfetch/api" icon="code">
+    Typed API client generated from schema-defined endpoint trees.
+  </Card>
+  <Card title="@okfetch/logger" icon="list">
+    Drop-in `pino` plugin for structured request/response logging.
+  </Card>
+</CardGroup>
 
-<AccordionGroup>
-  <Accordion icon="copy" title="Clone your docs locally">
-    During the onboarding process, you created a GitHub repository with your docs content if you didn't already have one. You can find a link to this repository in your [dashboard](https://dashboard.mintlify.com).
-    
-    To clone the repository locally so that you can make and preview changes to your docs, follow the [Cloning a repository](https://docs.github.com/en/repositories/creating-and-managing-repositories/cloning-a-repository) guide in the GitHub docs.
-  </Accordion>
-  <Accordion icon="rectangle-terminal" title="Start the preview server">
-    1. Install the Mintlify CLI: `npm i -g mint`
-    2. Navigate to your docs directory and run: `mint dev`
-    3. Open `http://localhost:3000` to see your docs live!
-    
-    <Tip>Your preview updates automatically as you edit files.</Tip>
-  </Accordion>
-</AccordionGroup>
+## Installation
 
-### Step 2: Deploy your changes
+Install the packages for your use case.
 
-<AccordionGroup>
-  <Accordion icon="github" title="Install our GitHub app">
-    Install the Mintlify GitHub app from your [dashboard](https://dashboard.mintlify.com/settings/organization/github-app).
-    
-    Our GitHub app automatically deploys your changes to your docs site, so you don't need to manage deployments yourself.
-</Accordion>
-<Accordion icon="palette" title="Update your site name and colors">
-    For a first change, let's update the name and colors of your docs site.
+### Direct fetch usage
 
-    1. Open `docs.json` in your editor.
-    2. Change the `"name"` field to your project name.
-    3. Update the `"colors"` to match your brand.
-    4. Save and see your changes instantly at `http://localhost:3000`.
+<CodeGroup>
 
-    <Tip>Try changing the primary color to see an immediate difference!</Tip>
-  </Accordion>
-</AccordionGroup>
+```bash npm
+npm install @okfetch/fetch better-result zod
+```
 
-### Step 3: Go live
+```bash bun
+bun add @okfetch/fetch better-result zod
+```
 
-<Accordion icon="rocket" title="Publish your docs">
-  1. Commit and push your changes.
-  2. Your docs will update and be live in moments!
-</Accordion>
+</CodeGroup>
+
+### Typed API client
+
+<CodeGroup>
+
+```bash npm
+npm install @okfetch/api @okfetch/fetch better-result zod
+```
+
+```bash bun
+bun add @okfetch/api @okfetch/fetch better-result zod
+```
+
+</CodeGroup>
+
+### Logging plugin
+
+<CodeGroup>
+
+```bash npm
+npm install @okfetch/logger @okfetch/fetch pino
+```
+
+```bash bun
+bun add @okfetch/logger @okfetch/fetch pino
+```
+
+</CodeGroup>
+
+---
+
+## Part 1: Direct requests with `@okfetch/fetch`
+
+<Steps>
+  <Step title="Make a typed request with a Zod schema">
+    Pass an `outputSchema` to `okfetch()` to validate the response body at runtime. The return type is inferred directly from the schema — no manual type annotation needed.
+
+    ```typescript
+    import { okfetch } from "@okfetch/fetch";
+    import { z } from "zod/v4";
+
+    const todoSchema = z.object({
+      completed: z.boolean(),
+      id: z.number(),
+      title: z.string(),
+      userId: z.number(),
+    });
+
+    const result = await okfetch("https://jsonplaceholder.typicode.com/todos/1", {
+      outputSchema: todoSchema,
+    });
+    ```
+
+    <Note>
+      `okfetch` never throws for expected HTTP, parsing, timeout, or validation failures. Every call resolves to a `Result` — a value that is either `Ok` or `Err`.
+    </Note>
+  </Step>
+
+  <Step title="Handle the Result with `.match()`">
+    Use `.match()` to handle success and failure in one expression. The `error._tag` field identifies which kind of error occurred.
+
+    ```typescript
+    result.match({
+      err: (error) => console.error(error._tag, error.message),
+      ok: (todo) => console.log(todo.title),
+    });
+    ```
+
+    You can also use `.isOk()` and `.isErr()` for conditional branching, or `.map()` to transform a successful value while leaving errors untouched.
+
+    ```typescript
+    if (result.isOk()) {
+      const todo = result.value; // typed as z.infer<typeof todoSchema>
+      console.log(`#${todo.id}: ${todo.title}`);
+    }
+
+    if (result.isErr()) {
+      // error._tag is one of: "FetchError" | "ApiError" | "ParseError"
+      // | "ValidationError" | "TimeoutError" | "PluginError"
+      console.error(result.error._tag, result.error.message);
+    }
+    ```
+
+    <Tip>
+      Use `.match()` when you always need both branches. Use `.isOk()` / `.isErr()` when you only need to act on one path.
+    </Tip>
+  </Step>
+
+  <Step title="Add retries, auth, and timeouts (optional)">
+    `okfetch` supports built-in retry strategies and auth helpers as first-class options — no wrappers required.
+
+    ```typescript
+    import { okfetch } from "@okfetch/fetch";
+
+    await okfetch("https://api.example.com/users/1", {
+      auth: {
+        type: "bearer",
+        token: process.env.API_TOKEN ?? "",
+      },
+      retry: {
+        attempts: 3,
+        initialDelay: 200,
+        strategy: "exponential",
+      },
+      timeout: 5000,
+    });
+    ```
+
+    Retry strategies: `"fixed"`, `"linear"`, `"exponential"`. Auth shapes: `"bearer"`, `"basic"`, `"custom"`.
+  </Step>
+</Steps>
+
+---
+
+## Part 2: Typed clients with `@okfetch/api`
+
+Use `@okfetch/api` when you have a shared API surface and want one source of truth for all request and response shapes.
+
+<Steps>
+  <Step title="Define your endpoints with `createEndpoints()`">
+    Each endpoint declares its HTTP method, URL path, and Zod schemas for `params`, `query`, `body`, and `output`. Request inputs are validated before the network call is made.
+
+    ```typescript
+    import { createEndpoints } from "@okfetch/api";
+    import { z } from "zod/v4";
+
+    const todoSchema = z.object({
+      completed: z.boolean(),
+      id: z.number(),
+      title: z.string(),
+      userId: z.number(),
+    });
+
+    const endpoints = createEndpoints({
+      todos: {
+        get: {
+          method: "GET",
+          output: todoSchema,
+          params: z.object({ id: z.number() }),
+          path: "/todos/:id",
+        },
+        create: {
+          body: z.object({
+            title: z.string().min(1),
+            userId: z.number(),
+          }),
+          method: "POST",
+          output: todoSchema,
+          path: "/todos",
+        },
+      },
+    });
+    ```
+
+    <Note>
+      Endpoints are grouped in a tree structure. You can nest groups as deeply as you need — for example, `api.users.posts.get(...)`.
+    </Note>
+  </Step>
+
+  <Step title="Create a client with `createApi()`">
+    Pass your endpoints and global transport defaults to `createApi()`. Options set here apply to every generated method and can be overridden per call.
+
+    ```typescript
+    import { createApi } from "@okfetch/api";
+
+    const api = createApi({
+      baseURL: "https://jsonplaceholder.typicode.com",
+      endpoints,
+      headers: {
+        "x-client": "web-app",
+      },
+      timeout: 5000,
+    });
+    ```
+  </Step>
+
+  <Step title="Call the client">
+    Generated methods are fully typed. TypeScript infers parameter shapes from the endpoint's `params`, `body`, and `query` schemas, and the return type from `output`.
+
+    ```typescript
+    // GET /todos/1
+    const result = await api.todos.get({ params: { id: 1 } });
+
+    result.match({
+      err: (error) => console.error(error._tag, error.message),
+      ok: (todo) => console.log(`fetched: ${todo.title}`),
+    });
+
+    // POST /todos
+    const created = await api.todos.create({
+      body: {
+        title: "Buy milk",
+        userId: 1,
+      },
+    });
+    ```
+
+    You can override transport options on any individual call:
+
+    ```typescript
+    await api.todos.get(
+      { params: { id: 1 } },
+      {
+        headers: { "x-request-id": crypto.randomUUID() },
+        timeout: 1000,
+      }
+    );
+    ```
+
+    <Tip>
+      Invalid inputs are caught before the request is sent. If `body`, `params`, or `query` don't match their schemas, the call returns a `ValidationError` result immediately — no network round-trip occurs.
+    </Tip>
+  </Step>
+</Steps>
+
+---
+
+## Add logging with `@okfetch/logger`
+
+Drop the `logger()` plugin into any `okfetch` call or `createApi` config to get structured `pino` logs for every request, response, failure, and retry.
+
+```typescript
+import { okfetch } from "@okfetch/fetch";
+import { logger } from "@okfetch/logger";
+
+// Direct request
+const result = await okfetch("https://example.com/health", {
+  plugins: [logger()],
+});
+
+// Or globally on a typed client
+import { createApi } from "@okfetch/api";
+
+const api = createApi({
+  baseURL: "https://jsonplaceholder.typicode.com",
+  endpoints,
+  plugins: [logger({ logDataOnSuccess: true })],
+});
+```
+
+---
+
+## Complete example
+
+The following is the full example from the `examples/app` directory. It demonstrates a direct request, a typed client call, and a request-side validation failure.
+
+```typescript
+import { createApi, createEndpoints } from "@okfetch/api";
+import { okfetch } from "@okfetch/fetch";
+import { logger } from "@okfetch/logger";
+import { z } from "zod/v4";
+
+const todoSchema = z.object({
+  completed: z.boolean(),
+  id: z.number(),
+  title: z.string(),
+  userId: z.number(),
+});
+
+const endpoints = createEndpoints({
+  todos: {
+    get: {
+      method: "GET",
+      output: todoSchema,
+      params: z.object({ id: z.number().int().positive() }),
+      path: "/todos/:id",
+    },
+    create: {
+      body: z.object({
+        title: z.string().min(1),
+        userId: z.number().int().positive(),
+      }),
+      method: "POST",
+      output: todoSchema,
+      path: "/todos",
+    },
+  },
+});
+
+const api = createApi({
+  baseURL: "https://jsonplaceholder.typicode.com",
+  endpoints,
+  headers: {
+    "x-demo": "okfetch-example",
+  },
+  plugins: [logger()],
+});
+
+// 1. Direct request with schema validation
+const directTodo = await okfetch(
+  "https://jsonplaceholder.typicode.com/todos/1",
+  {
+    outputSchema: todoSchema,
+  }
+);
+
+directTodo.match({
+  err: (error) => console.error(`${error._tag}: ${error.message}`),
+  ok: (todo) =>
+    console.log(`#${todo.id}: ${todo.title} (${todo.completed ? "done" : "open"})`),
+});
+
+// 2. Typed client generated from endpoint definitions
+const typedTodo = await api.todos.get({ params: { id: 2 } });
+
+typedTodo.match({
+  err: (error) => console.error(`${error._tag}: ${error.message}`),
+  ok: (todo) => console.log(`fetched via client: ${todo.title}`),
+});
+
+// 3. Input validation happens before the request is sent
+const invalidTodo = await api.todos.create({
+  body: {
+    title: "",   // fails: min(1)
+    userId: 1,
+  },
+});
+
+if (invalidTodo.isErr() && invalidTodo.error._tag === "ValidationError") {
+  for (const issue of invalidTodo.error.zodError.issues) {
+    console.log(`${issue.path.join(".") || "body"}: ${issue.message}`);
+  }
+}
+```
+
+Run it with:
+
+```bash
+bun run --cwd examples/app dev
+```
+
+---
 
 ## Next steps
 
-Now that you have your docs running, explore these key features:
-
 <CardGroup cols={2}>
-
-<Card title="Write Content" icon="pen-to-square" href="/essentials/markdown">
-  Learn MDX syntax and start writing your documentation.
-</Card>
-
-<Card title="Customize style" icon="palette" href="/essentials/settings">
-  Make your docs match your brand perfectly.
-</Card>
-
-<Card title="Add code examples" icon="square-code" href="/essentials/code">
-  Include syntax-highlighted code blocks.
-</Card>
-
-<Card title="API documentation" icon="code" href="/api-reference/introduction">
-  Auto-generate API docs from OpenAPI specs.
-</Card>
-
+  <Card title="Result handling" icon="shield-check" href="/concepts/result-handling">
+    Deep dive into `.match()`, `.map()`, `.isOk()`, and the full error type hierarchy.
+  </Card>
+  <Card title="Plugins" icon="puzzle-piece" href="/concepts/plugins">
+    Write your own plugin using the `OkfetchPlugin` interface and lifecycle hooks.
+  </Card>
+  <Card title="Retries and timeouts" icon="rotate" href="/concepts/retries-and-timeouts">
+    Configure `fixed`, `linear`, and `exponential` retry strategies globally or per request.
+  </Card>
+  <Card title="Streaming" icon="wave-sine" href="/concepts/streaming">
+    Consume SSE streams with per-chunk Zod validation using `stream: true`.
+  </Card>
 </CardGroup>
-
-<Note>
-  **Need help?** See our [full documentation](https://mintlify.com/docs) or join our [community](https://mintlify.com/community).
-</Note>

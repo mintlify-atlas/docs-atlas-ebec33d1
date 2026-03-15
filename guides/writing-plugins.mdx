@@ -1,0 +1,271 @@
+---
+title: "Writing Plugins"
+description: "Extend okfetch with custom plugins — request mutation, response inspection, metrics, and more."
+---
+
+Plugins are the primary extension point in okfetch. They let you attach logic to any stage of the request lifecycle — adding headers, logging, injecting trace IDs, recording metrics — once and reuse it everywhere.
+
+## The `OkfetchPlugin` Interface
+
+Every plugin is a plain object that satisfies the `OkfetchPlugin` type:
+
+```typescript
+import type { OkfetchPlugin } from "@okfetch/fetch";
+
+const myPlugin: OkfetchPlugin = {
+  name: "my-plugin",    // used in PluginError messages
+  version: "1.0.0",
+  init(input) { /* ... */ },
+  hooks: {
+    onRequest(context) { /* ... */ },
+    onResponse(context, response) { /* ... */ },
+    onSuccess(context, response, data) { /* ... */ },
+    onFail(context, response, error) { /* ... */ },
+    onRetry(context, response, error, attempt) { /* ... */ },
+  },
+};
+```
+
+All hooks are optional — implement only the ones you need. Both synchronous and `async` forms are accepted for every hook.
+
+## Lifecycle Hooks
+
+### `init`
+
+Runs once per `okfetch()` call, before the request context is built. It receives the raw `url` string and the full `OkfetchOptions`. You can rewrite the URL or mutate options here.
+
+```typescript
+import type { OkfetchPlugin } from "@okfetch/fetch";
+
+const baseUrlRewriter: OkfetchPlugin = {
+  name: "base-url-rewriter",
+  version: "1.0.0",
+  init({ url, options }) {
+    return {
+      url: url.replace("api.example.com", "staging.example.com"),
+      options,
+    };
+  },
+};
+```
+
+**Return value:** Return a new `{ url, options }` object to replace the current values, or return `undefined` (or nothing) to leave them unchanged.
+
+<Warning>
+  If `init` throws, the error is caught and returned as a `PluginError` inside the `Result`. The request is never sent.
+</Warning>
+
+### `onRequest`
+
+Runs after the `OkfetchRequestContext` is built but before `fetch` is called. The context holds a fully-resolved `URL`, typed `Headers`, the HTTP `method`, the optional `body`, and an `AbortSignal`.
+
+```typescript
+hooks: {
+  onRequest(context) {
+    context.headers.set("x-request-id", crypto.randomUUID());
+    return context;
+  },
+}
+```
+
+**Return value:** Return the (mutated) context to apply your changes, or return `undefined` to leave it unchanged. You can also return a brand-new context object.
+
+<Warning>
+  If `onRequest` throws, the error surfaces as a `PluginError` and the request is never sent.
+</Warning>
+
+### `onResponse`
+
+Runs immediately after `fetch` resolves, before the body is read or the status checked. You can inspect or replace the `Response` object.
+
+```typescript
+hooks: {
+  onResponse(context, response) {
+    console.log(response.status, context.url.toString());
+    return response;
+  },
+}
+```
+
+**Return value:** Return the (possibly replaced) response, or return `undefined` to keep the original.
+
+<Warning>
+  If `onResponse` throws, the error surfaces as a `PluginError`.
+</Warning>
+
+### `onSuccess`
+
+Runs after a successful response has been parsed and validated. Receives the parsed data value (or a `ReadableStream` for streaming endpoints). This hook is **observer-only** — its return value is ignored and thrown errors are silently swallowed.
+
+```typescript
+hooks: {
+  onSuccess(context, response, data) {
+    console.log(`[${response.status}] ${context.url} →`, data);
+  },
+}
+```
+
+### `onFail`
+
+Runs whenever the request ends in a terminal failure (after retries are exhausted). Receives the full typed `OkfetchError` union. This hook is **observer-only** — errors thrown here are silently swallowed.
+
+```typescript
+hooks: {
+  onFail(context, response, error) {
+    console.error(
+      `[${error._tag}] ${context.method} ${context.url} →`,
+      error.message
+    );
+  },
+}
+```
+
+### `onRetry`
+
+Runs before each retry attempt, after the delay has been computed but before the next request is sent. Receives the zero-indexed `attempt` number. This hook is **observer-only**.
+
+```typescript
+hooks: {
+  onRetry(context, response, error, attempt) {
+    console.warn(
+      `Retry #${attempt + 1} for ${context.url} (${error._tag})`
+    );
+  },
+}
+```
+
+## Mutation vs Observation
+
+<CardGroup cols={2}>
+  <Card title="Mutating hooks" icon="pen">
+    `init`, `onRequest`, and `onResponse` can modify data by returning a new (or mutated) value. Thrown errors surface as `PluginError` in the `Result`.
+  </Card>
+  <Card title="Observer hooks" icon="eye">
+    `onSuccess`, `onFail`, and `onRetry` are side-effect only. Return values are ignored and thrown errors are silently dropped so they cannot affect the request outcome.
+  </Card>
+</CardGroup>
+
+## Complete Example: Request Timing Plugin
+
+This plugin records how long each request takes and logs it on success or failure.
+
+```typescript
+import type { OkfetchPlugin, OkfetchRequestContext } from "@okfetch/fetch";
+
+const timingPlugin = (): OkfetchPlugin => {
+  const startTimes = new WeakMap<OkfetchRequestContext, number>();
+
+  return {
+    name: "timing",
+    version: "1.0.0",
+    hooks: {
+      onRequest(context) {
+        startTimes.set(context, performance.now());
+        return context;
+      },
+      onSuccess(context, response) {
+        const start = startTimes.get(context);
+        if (start !== undefined) {
+          const duration = Math.round(performance.now() - start);
+          console.log(
+            `${context.method} ${context.url} → ${response.status} (${duration}ms)`
+          );
+        }
+      },
+      onFail(context, _response, error) {
+        const start = startTimes.get(context);
+        if (start !== undefined) {
+          const duration = Math.round(performance.now() - start);
+          console.error(
+            `${context.method} ${context.url} → ${error._tag} (${duration}ms)`
+          );
+        }
+      },
+    },
+  };
+};
+```
+
+Usage:
+
+```typescript
+import { okfetch } from "@okfetch/fetch";
+
+const result = await okfetch("https://jsonplaceholder.typicode.com/todos/1", {
+  plugins: [timingPlugin()],
+});
+```
+
+## Complete Example: Request ID Injection Plugin
+
+This plugin adds a unique `x-request-id` header to every outbound request, and logs it alongside any failure.
+
+```typescript
+import type { OkfetchPlugin } from "@okfetch/fetch";
+
+const requestIdPlugin = (): OkfetchPlugin => {
+  const requestIds = new Map<string, string>();
+
+  return {
+    name: "request-id",
+    version: "1.0.0",
+    hooks: {
+      onRequest(context) {
+        const id = crypto.randomUUID();
+        context.headers.set("x-request-id", id);
+        requestIds.set(context.url.toString(), id);
+        return context;
+      },
+      onFail(context, _response, error) {
+        const id = requestIds.get(context.url.toString());
+        console.error(
+          `Request ${id ?? "unknown"} failed: [${error._tag}] ${error.message}`
+        );
+        requestIds.delete(context.url.toString());
+      },
+      onSuccess(context) {
+        requestIds.delete(context.url.toString());
+      },
+    },
+  };
+};
+```
+
+## Registering Plugins
+
+Pass plugins via the `plugins` array in `okfetch()` or `createApi()`. Plugins are executed in array order.
+
+<CodeGroup>
+
+```typescript okfetch() directly
+import { okfetch } from "@okfetch/fetch";
+
+const result = await okfetch("https://api.example.com/me", {
+  plugins: [timingPlugin(), requestIdPlugin()],
+});
+```
+
+```typescript createApi() globally
+import { createApi } from "@okfetch/api";
+
+const api = createApi({
+  baseURL: "https://api.example.com",
+  endpoints,
+  plugins: [timingPlugin(), requestIdPlugin()],
+});
+```
+
+</CodeGroup>
+
+Plugins registered on `createApi()` run for every endpoint call. Per-call overrides can append additional plugins:
+
+```typescript
+const result = await api.users.get(
+  { params: { id: 1 } },
+  { plugins: [extraPlugin()] }
+);
+```
+
+<Tip>
+  When a plugin is registered at both the global and per-call level, both instances run. Global plugins execute first (they are placed earlier in the merged array).
+</Tip>

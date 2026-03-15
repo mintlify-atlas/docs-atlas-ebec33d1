@@ -1,0 +1,233 @@
+---
+title: "Plugins"
+description: "The OkfetchPlugin interface and lifecycle hooks for adding cross-cutting concerns to every request."
+---
+
+## What plugins are
+
+Plugins are the primary extension point in `okfetch`. Instead of wrapping `okfetch()` calls with ad-hoc middleware, you define a plugin once and attach it globally or per-request. Every plugin participates in the request lifecycle through named hooks.
+
+All hooks are optional — a plugin only needs to implement the ones it cares about.
+
+## The `OkfetchPlugin` interface
+
+```typescript
+type OkfetchPlugin<TData = unknown, TErr = unknown> = {
+  name: string;
+  version: string;
+  init?:
+    | ((input: OkfetchPluginInitInput) => OkfetchPluginInitInput | undefined)
+    | ((input: OkfetchPluginInitInput) => Promise<OkfetchPluginInitInput | undefined>);
+  hooks?: OkfetchPluginHooks<TData, TErr>;
+};
+```
+
+Every plugin must have a `name` and `version`. These fields identify the plugin in error messages when a plugin throws during a critical hook.
+
+## Lifecycle hooks
+
+The request lifecycle runs in this order:
+
+```
+init → onRequest → [fetch] → onResponse → onSuccess / onFail
+                   ↑ onRetry (on retryable failures)
+```
+
+### `init`
+
+Called once before the request context is built. Receives the raw URL string and `OkfetchOptions`. Use this hook to modify options or the URL before anything else runs.
+
+```typescript
+type OkfetchPluginInitInput = {
+  url: string;
+  options: OkfetchOptions;
+};
+```
+
+Return a new `OkfetchPluginInitInput` to replace the URL or options. Return `undefined` to leave them unchanged.
+
+<Warning>
+  If `init` throws, the request fails immediately with a `PluginError`. Unlike side-effect hooks, `init` can abort the request.
+</Warning>
+
+### `onRequest`
+
+Called after the request context has been built but before `fetch()` is called. Receives the fully resolved `OkfetchRequestContext` (URL object, headers, method, body, signal).
+
+```typescript
+type OkfetchRequestContext = {
+  url: URL;
+  method: string;
+  headers: Headers;
+  body?: OkfetchBody;
+  signal: AbortSignal;
+  // ...plus any additional RequestInit fields
+};
+```
+
+Return a modified context to rewrite headers, inject auth, or change the URL. Return `undefined` to leave the context unchanged.
+
+<Warning>
+  If `onRequest` throws, the request fails with a `PluginError`.
+</Warning>
+
+### `onResponse`
+
+Called immediately after `fetch()` resolves, before status checking or body parsing. Receives the request context and the raw `Response`.
+
+Return a modified `Response` to replace it. Return `undefined` to leave the original response unchanged.
+
+<Warning>
+  If `onResponse` throws, the request fails with a `PluginError`.
+</Warning>
+
+### `onSuccess`
+
+Called when the request succeeds and the response has been parsed (and validated, if `outputSchema` is set). Receives the context, the response, and the parsed data.
+
+This hook is a side-effect hook — its return value is ignored and any error it throws is silently swallowed. It cannot affect the request result.
+
+```typescript
+hooks: {
+  onSuccess(context, response, data) {
+    console.log(`${context.method} ${context.url} → ${response.status}`);
+  },
+}
+```
+
+### `onFail`
+
+Called when the request results in an error. Receives the context, the `Response` (if one was received), and the typed `OkfetchError`.
+
+This hook is a side-effect hook — errors it throws are silently swallowed.
+
+```typescript
+hooks: {
+  onFail(context, response, error) {
+    console.error(`${context.method} ${context.url} failed: ${error._tag}`);
+    if (error._tag === "ApiError") {
+      console.error(error.statusCode, error.data);
+    }
+  },
+}
+```
+
+### `onRetry`
+
+Called before each retry attempt. Receives the context, the last `Response` (if any), the retryable error, and the current attempt number.
+
+This hook is a side-effect hook — errors it throws are silently swallowed.
+
+```typescript
+hooks: {
+  onRetry(context, response, error, attempt) {
+    console.warn(`Retry attempt ${attempt} for ${context.url}: ${error._tag}`);
+  },
+}
+```
+
+## Writing a custom plugin
+
+Here is a complete timing plugin that logs request duration:
+
+```typescript
+import type { OkfetchPlugin } from "@okfetch/fetch";
+
+const timingPlugin: OkfetchPlugin = {
+  name: "timing",
+  version: "1.0.0",
+  hooks: {
+    onFail(context, _response, error) {
+      console.error("->", context.method, context.url.toString(), error._tag);
+    },
+    onRequest(context) {
+      console.log("->", context.method, context.url.toString());
+      return context;
+    },
+    onSuccess(context, response) {
+      console.log("->", context.method, context.url.toString(), response.status);
+    },
+  },
+};
+```
+
+A plugin that adds a correlation ID header to every outgoing request:
+
+```typescript
+import type { OkfetchPlugin } from "@okfetch/fetch";
+
+const correlationPlugin: OkfetchPlugin = {
+  name: "correlation-id",
+  version: "1.0.0",
+  hooks: {
+    onRequest(context) {
+      context.headers.set("x-correlation-id", crypto.randomUUID());
+      return context;
+    },
+  },
+};
+```
+
+A plugin that modifies the URL or options before the context is built:
+
+```typescript
+import type { OkfetchPlugin } from "@okfetch/fetch";
+
+const tenantPlugin = (tenantId: string): OkfetchPlugin => ({
+  name: "tenant",
+  version: "1.0.0",
+  init({ url, options }) {
+    return {
+      options: {
+        ...options,
+        headers: {
+          ...options.headers,
+          "x-tenant-id": tenantId,
+        },
+      },
+      url,
+    };
+  },
+});
+```
+
+## Attaching plugins
+
+Pass plugins via the `plugins` array on any `okfetch()` call:
+
+```typescript
+import { okfetch } from "@okfetch/fetch";
+
+const result = await okfetch("https://api.example.com/users", {
+  plugins: [timingPlugin, correlationPlugin],
+});
+```
+
+For a global plugin that applies to every request from a `createApi()` client, pass `plugins` in the global options:
+
+```typescript
+import { createApi, createEndpoints } from "@okfetch/api";
+
+const api = createApi({
+  baseURL: "https://api.example.com",
+  endpoints,
+  plugins: [timingPlugin, correlationPlugin],
+});
+```
+
+Plugins run in array order. If multiple plugins implement the same hook, they each run sequentially, and each receives the output of the previous plugin.
+
+<Tip>
+  The `@okfetch/logger` package is a ready-made plugin built on this interface. Add it to any request with `plugins: [logger()]`.
+</Tip>
+
+## Hook error semantics
+
+| Hook | Throws → | Can modify context? |
+|------|----------|---------------------|
+| `init` | `PluginError` (fails request) | Yes — returns new `{ url, options }` |
+| `onRequest` | `PluginError` (fails request) | Yes — returns new `OkfetchRequestContext` |
+| `onResponse` | `PluginError` (fails request) | Yes — returns new `Response` |
+| `onSuccess` | Silently swallowed | No |
+| `onFail` | Silently swallowed | No |
+| `onRetry` | Silently swallowed | No |

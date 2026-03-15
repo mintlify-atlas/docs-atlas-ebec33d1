@@ -1,0 +1,133 @@
+---
+title: "createEndpoints()"
+description: "Define a typed endpoint tree for use with createApi() or ApiService."
+---
+
+`createEndpoints()` is a pass-through helper that captures your endpoint tree at the TypeScript level, giving you full type inference when you pass it to `createApi()` or `ApiService()`.
+
+## Function signature
+
+```typescript
+function createEndpoints<TTree extends EndpointTree>(endpoints: TTree): TTree
+```
+
+## Parameters
+
+<ParamField path="endpoints" type="EndpointTree" required>
+  A plain object whose leaves are endpoint definition objects. Keys can be nested
+  arbitrarily to group related endpoints. Each leaf must satisfy the
+  `EndpointDefinition` shape.
+</ParamField>
+
+## Endpoint definition fields
+
+Each leaf in the tree is an object with the following fields:
+
+<ParamField path="method" type='"GET" | "POST" | "PUT" | "DELETE" | "PATCH" | "HEAD" | "OPTIONS"' required>
+  HTTP method for the request.
+</ParamField>
+
+<ParamField path="path" type="string" required>
+  Path string relative to `baseURL`. Supports colon-prefixed path parameters
+  (e.g. `"/users/:id"`). Must start with a forward slash.
+</ParamField>
+
+<ParamField path="body" type="ZodType">
+  Zod schema for the request body. When present, the generated method requires
+  a `body` field in its call options. Input validation runs against this schema
+  before the request is sent (unless `validateInput` is disabled).
+</ParamField>
+
+<ParamField path="params" type="ZodType">
+  Zod schema for URL path parameters. When present, the generated method
+  requires a `params` field in its call options. Values are interpolated into
+  the `path` string.
+</ParamField>
+
+<ParamField path="query" type="ZodType">
+  Zod schema for URL query parameters. When present, the generated method
+  requires a `query` field in its call options.
+</ParamField>
+
+<ParamField path="output" type="ZodType">
+  Zod schema for the response body. Used to parse and type the success value
+  returned by the endpoint function.
+</ParamField>
+
+<ParamField path="error" type="ZodType">
+  Per-endpoint Zod schema for error response bodies. Overrides the global
+  `errorSchema` set in `createApi()` for this endpoint.
+</ParamField>
+
+<ParamField path="requestOptions" type="EndpointRequestOverrides">
+  Default request options applied to this endpoint on every call. These are
+  overridden by per-call overrides passed at the call site. Accepts the same
+  fields as `EndpointRequestOverrides`.
+</ParamField>
+
+<ParamField path="stream" type="true">
+  Set to `true` to receive a `ReadableStream` instead of a parsed value. The
+  stream yields chunks typed by `output` if an output schema is provided,
+  otherwise `string`.
+</ParamField>
+
+## Return type
+
+Returns the same `TTree` object unchanged. The value of this function is
+entirely at the type level — TypeScript infers the literal shape of your tree
+so downstream consumers like `createApi()` can produce fully typed methods.
+
+## Example
+
+```typescript
+import { createEndpoints } from "@okfetch/api";
+import { z } from "zod/v4";
+
+const userSchema = z.object({
+  id: z.number(),
+  name: z.string(),
+  email: z.string(),
+});
+
+const endpoints = createEndpoints({
+  users: {
+    list: {
+      method: "GET",
+      path: "/users",
+      query: z.object({
+        page: z.number().optional(),
+        limit: z.number().optional(),
+      }),
+      output: z.array(userSchema),
+    },
+    get: {
+      method: "GET",
+      path: "/users/:id",
+      params: z.object({ id: z.number() }),
+      output: userSchema,
+    },
+    create: {
+      method: "POST",
+      path: "/users",
+      body: z.object({
+        name: z.string().min(1),
+        email: z.string().email(),
+      }),
+      output: userSchema,
+    },
+    delete: {
+      method: "DELETE",
+      path: "/users/:id",
+      params: z.object({ id: z.number() }),
+    },
+  },
+  events: {
+    stream: {
+      method: "GET",
+      path: "/events",
+      output: z.object({ id: z.number(), message: z.string() }),
+      stream: true,
+    },
+  },
+});
+```

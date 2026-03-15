@@ -1,0 +1,168 @@
+---
+title: "Logging"
+description: "Add structured request logging to okfetch with the @okfetch/logger plugin."
+---
+
+`@okfetch/logger` is a ready-made `pino`-powered plugin for okfetch. Drop it into the `plugins` array and get structured logs for every request, response, failure, and retry — without writing your own plugin.
+
+## Installation
+
+<CodeGroup>
+
+```bash npm
+npm install @okfetch/logger @okfetch/fetch pino
+```
+
+```bash bun
+bun add @okfetch/logger @okfetch/fetch pino
+```
+
+</CodeGroup>
+
+## Basic Usage
+
+```typescript
+import { okfetch } from "@okfetch/fetch";
+import { logger } from "@okfetch/logger";
+
+const result = await okfetch("https://example.com/health", {
+  plugins: [logger()],
+});
+```
+
+With no options, the plugin logs at the `info` level for requests and successes, `warn` for retries, and `error` for failures.
+
+## Lifecycle Coverage
+
+The logger hooks into four stages of the request lifecycle:
+
+| Hook | Log level | What is logged |
+|---|---|---|
+| `onRequest` | `info` | `Sending request to [METHOD] <url>` |
+| `onSuccess` | `info` | `Request succeeded with status <status>` (and optionally the response data) |
+| `onFail` | `error` | `Request failed [<error._tag>] <error.message>` |
+| `onRetry` | `warn` | `Request failed [<error._tag>], retrying attempt <n>...` |
+
+## The `logDataOnSuccess` Option
+
+By default, `onSuccess` only logs the HTTP status code. Set `logDataOnSuccess: true` to also include the serialised response payload:
+
+```typescript
+import { okfetch } from "@okfetch/fetch";
+import { logger } from "@okfetch/logger";
+import { z } from "zod/v4";
+
+const todoSchema = z.object({
+  completed: z.boolean(),
+  id: z.number(),
+  title: z.string(),
+  userId: z.number(),
+});
+
+const result = await okfetch("https://jsonplaceholder.typicode.com/todos/1", {
+  outputSchema: todoSchema,
+  plugins: [
+    logger({
+      logDataOnSuccess: true,
+    }),
+  ],
+});
+```
+
+This produces a log line similar to:
+
+```
+Request succeeded with status 200 and data: {"userId":1,"id":1,"title":"delectus aut autem","completed":false}
+```
+
+<Note>
+  When `logDataOnSuccess` is `false` (the default), the success log reads simply: `Request succeeded with status 200`. The response body is never serialised in that case.
+</Note>
+
+## Customising the Pino Logger
+
+Pass any standard `pino.LoggerOptions` via `pinoOptions` to control the underlying logger instance — log level, pretty printing, redaction, transport configuration, and more:
+
+```typescript
+import { logger } from "@okfetch/logger";
+
+const customLogger = logger({
+  pinoOptions: {
+    level: "debug",
+    transport: {
+      target: "pino-pretty",
+      options: {
+        colorize: true,
+      },
+    },
+    redact: ["headers.authorization"],
+  },
+});
+```
+
+The `pinoOptions` object is passed directly to `pino(options)`, so every option documented in the [pino docs](https://getpino.io) is available.
+
+## Using with `createApi()` Globally
+
+Register the logger plugin once on `createApi()` and it will log every endpoint call:
+
+```typescript
+import { createApi, createEndpoints } from "@okfetch/api";
+import { logger } from "@okfetch/logger";
+import { z } from "zod/v4";
+
+const endpoints = createEndpoints({
+  todos: {
+    get: {
+      method: "GET",
+      output: z.object({ id: z.number(), title: z.string() }),
+      params: z.object({ id: z.number() }),
+      path: "/todos/:id",
+    },
+  },
+});
+
+const api = createApi({
+  baseURL: "https://jsonplaceholder.typicode.com",
+  endpoints,
+  plugins: [
+    logger({
+      logDataOnSuccess: true,
+      pinoOptions: { level: "info" },
+    }),
+  ],
+});
+
+// Every call through api.* will be logged
+const result = await api.todos.get({ params: { id: 1 } });
+```
+
+## What the Logger Produces
+
+Given a request that succeeds, the log flow looks like:
+
+```
+[INFO]  Sending request to [GET] https://jsonplaceholder.typicode.com/todos/1
+[INFO]  Request succeeded with status 200
+```
+
+For a retried request that ultimately fails:
+
+```
+[INFO]  Sending request to [GET] https://api.example.com/flaky
+[WARN]  Request failed [FetchError], retrying attempt 1...
+[INFO]  Sending request to [GET] https://api.example.com/flaky
+[WARN]  Request failed [FetchError], retrying attempt 2...
+[INFO]  Sending request to [GET] https://api.example.com/flaky
+[ERROR] Request failed [FetchError] Fetch request failed
+```
+
+## Building on `@okfetch/logger`
+
+`@okfetch/logger` is a thin wrapper around the public `OkfetchPlugin` interface. If you need custom log formatting, request correlation IDs, trace context propagation, or field redaction beyond what `pinoOptions` provides, you can use it as a reference implementation and write your own plugin instead.
+
+See the [Writing Plugins](/guides/writing-plugins) guide for a complete walkthrough of the plugin API.
+
+<Tip>
+  The full source of `@okfetch/logger` is about 40 lines. It is a practical starting point for any custom logging plugin.
+</Tip>

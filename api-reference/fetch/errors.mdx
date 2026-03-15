@@ -1,0 +1,304 @@
+---
+title: "Errors"
+description: "All error classes returned by @okfetch/fetch inside the Result type."
+---
+
+`@okfetch/fetch` never throws expected failures. Instead, every error is wrapped in a tagged class and returned inside the `Result` type. Each class has a `_tag` discriminant you can use to narrow the type.
+
+```typescript
+import type { OkfetchError } from "@okfetch/fetch";
+
+// OkfetchError is the union of all six classes:
+type OkfetchError<TErr> =
+  | FetchError
+  | ApiError<TErr>
+  | ParseError
+  | PluginError
+  | ValidationError
+  | TimeoutError;
+```
+
+---
+
+## `FetchError`
+
+Returned when the underlying `fetch` call rejects — for example due to a network failure, DNS error, or CORS rejection.
+
+**`_tag`**: `"FetchError"`
+
+### Fields
+
+<ResponseField name="_tag" type='"FetchError"' required>
+  Discriminant tag. Always `"FetchError"`.
+</ResponseField>
+
+<ResponseField name="message" type="string" required>
+  Human-readable description of the failure.
+</ResponseField>
+
+<ResponseField name="cause" type="unknown">
+  The original error thrown by `fetch`, if available.
+</ResponseField>
+
+### Example
+
+```typescript
+import { FetchError, okfetch } from "@okfetch/fetch";
+
+const result = await okfetch("https://api.example.com/me", {});
+
+result.match({
+  err: (error) => {
+    if (error._tag === "FetchError") {
+      console.error("Network error:", error.message, error.cause);
+    }
+  },
+  ok: (data) => console.log(data),
+});
+```
+
+---
+
+## `TimeoutError`
+
+Returned when the request exceeds the `timeout` duration set in `OkfetchOptions`. The request is aborted via `AbortController`.
+
+**`_tag`**: `"TimeoutError"`
+
+### Fields
+
+<ResponseField name="_tag" type='"TimeoutError"' required>
+  Discriminant tag. Always `"TimeoutError"`.
+</ResponseField>
+
+<ResponseField name="timout" type="number" required>
+  The timeout threshold in milliseconds (matches the `timeout` option).
+</ResponseField>
+
+<ResponseField name="message" type="string" required>
+  Human-readable description, e.g. `"Request timed out after 5000 ms"`.
+</ResponseField>
+
+<ResponseField name="cause" type="unknown">
+  The `AbortError` `DOMException` that triggered the timeout, if available.
+</ResponseField>
+
+<Note>
+  The field name `timout` is a typo in the source — it is intentionally preserved
+  here to match the actual runtime value.
+</Note>
+
+### Example
+
+```typescript
+const result = await okfetch("https://api.example.com/slow", {
+  timeout: 3000,
+});
+
+if (result.isErr() && result.error._tag === "TimeoutError") {
+  console.error(`Timed out after ${result.error.timout} ms`);
+}
+```
+
+---
+
+## `ApiError`
+
+Returned when the server responds with a non-2xx HTTP status code.
+
+**`_tag`**: `"ApiError"`
+
+```typescript
+class ApiError<T = unknown> extends TaggedError("ApiError")<{
+  readonly statusCode: number;
+  readonly statusText: string;
+  readonly text?: string;
+  readonly data?: T;
+}>()
+```
+
+### Fields
+
+<ResponseField name="_tag" type='"ApiError"' required>
+  Discriminant tag. Always `"ApiError"`.
+</ResponseField>
+
+<ResponseField name="statusCode" type="number" required>
+  HTTP status code of the error response (e.g. `404`, `500`).
+</ResponseField>
+
+<ResponseField name="statusText" type="string" required>
+  HTTP status text (e.g. `"Not Found"`, `"Internal Server Error"`).
+</ResponseField>
+
+<ResponseField name="text" type="string">
+  Raw response body as a string, if available.
+</ResponseField>
+
+<ResponseField name="data" type="T">
+  Parsed and Zod-validated error body. Only populated when `apiErrorDataSchema`
+  is set and `shouldValidateError` returns `true` for this status code.
+</ResponseField>
+
+### Example
+
+```typescript
+import { okfetch, validateClientErrors } from "@okfetch/fetch";
+import { z } from "zod/v4";
+
+const result = await okfetch("https://api.example.com/me", {
+  apiErrorDataSchema: z.object({ code: z.string(), message: z.string() }),
+  shouldValidateError: validateClientErrors,
+});
+
+result.match({
+  err: (error) => {
+    if (error._tag === "ApiError") {
+      console.error(error.statusCode, error.statusText);
+      if (error.data) {
+        // error.data is typed from apiErrorDataSchema
+        console.error(error.data.code, error.data.message);
+      }
+    }
+  },
+  ok: (data) => console.log(data),
+});
+```
+
+---
+
+## `ParseError`
+
+Returned when the response body cannot be read as text or cannot be parsed as JSON.
+
+**`_tag`**: `"ParseError"`
+
+### Fields
+
+<ResponseField name="_tag" type='"ParseError"' required>
+  Discriminant tag. Always `"ParseError"`.
+</ResponseField>
+
+<ResponseField name="message" type="string" required>
+  Human-readable description of the parse failure.
+</ResponseField>
+
+<ResponseField name="cause" type="unknown">
+  The original error that caused the parsing to fail, if available.
+</ResponseField>
+
+### Example
+
+```typescript
+const result = await okfetch("https://api.example.com/data", {});
+
+if (result.isErr() && result.error._tag === "ParseError") {
+  console.error("Could not parse response:", result.error.message);
+}
+```
+
+---
+
+## `ValidationError`
+
+Returned when a Zod schema validation fails. This happens when `outputSchema` does not match the parsed response body, or when `apiErrorDataSchema` does not match the error body.
+
+**`_tag`**: `"ValidationError"`
+
+```typescript
+class ValidationError extends TaggedError("ValidationError")<{
+  readonly type: "output" | "error" | "query" | "params" | "body";
+  readonly message: string;
+  readonly zodError: ZodError;
+}>()
+```
+
+### Fields
+
+<ResponseField name="_tag" type='"ValidationError"' required>
+  Discriminant tag. Always `"ValidationError"`.
+</ResponseField>
+
+<ResponseField name="type" type='"output" | "error" | "query" | "params" | "body"' required>
+  Indicates which part of the request or response failed validation:
+  - `"output"` — the response body did not match `outputSchema`
+  - `"error"` — the error response body did not match `apiErrorDataSchema`
+  - `"query"` — query parameter validation failure
+  - `"params"` — path parameter validation failure
+  - `"body"` — request body validation failure
+</ResponseField>
+
+<ResponseField name="message" type="string" required>
+  Human-readable description of the validation failure.
+</ResponseField>
+
+<ResponseField name="zodError" type="ZodError" required>
+  The full `ZodError` object from Zod, containing structured issue details.
+</ResponseField>
+
+### Example
+
+```typescript
+const result = await okfetch("https://api.example.com/me", {
+  outputSchema: z.object({ id: z.string(), email: z.string().email() }),
+});
+
+if (result.isErr() && result.error._tag === "ValidationError") {
+  console.error("Validation failed:", result.error.type);
+  console.error(result.error.zodError.issues);
+}
+```
+
+---
+
+## `PluginError`
+
+Returned when a plugin throws an unexpected error during the `init`, `onRequest`, or `onResponse` lifecycle hooks. Errors from `onSuccess`, `onFail`, and `onRetry` hooks are silently swallowed to avoid masking the original result.
+
+**`_tag`**: `"PluginError"`
+
+```typescript
+class PluginError extends TaggedError("PluginError")<{
+  readonly pluginName: string;
+  readonly hook: "init" | "onRequest" | "onResponse";
+  readonly message: string;
+  readonly cause?: unknown;
+}>()
+```
+
+### Fields
+
+<ResponseField name="_tag" type='"PluginError"' required>
+  Discriminant tag. Always `"PluginError"`.
+</ResponseField>
+
+<ResponseField name="pluginName" type="string" required>
+  The `name` property of the plugin that threw.
+</ResponseField>
+
+<ResponseField name="hook" type='"init" | "onRequest" | "onResponse"' required>
+  The lifecycle hook that threw the error.
+</ResponseField>
+
+<ResponseField name="message" type="string" required>
+  Human-readable description, e.g. `"Plugin \"my-plugin\" failed during onRequest"`.
+</ResponseField>
+
+<ResponseField name="cause" type="unknown">
+  The original error thrown by the plugin, if available.
+</ResponseField>
+
+### Example
+
+```typescript
+const result = await okfetch("https://api.example.com/me", {
+  plugins: [myPlugin],
+});
+
+if (result.isErr() && result.error._tag === "PluginError") {
+  console.error(
+    `Plugin "${result.error.pluginName}" failed in ${result.error.hook}:`,
+    result.error.cause
+  );
+}
+```

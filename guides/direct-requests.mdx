@@ -1,0 +1,289 @@
+---
+title: "Direct Requests"
+description: "Make typed HTTP requests with @okfetch/fetch — validation, auth, URL building, and more."
+---
+
+`@okfetch/fetch` is the transport core of the okfetch ecosystem. It wraps the standard `fetch` API with `Result`-based error handling, Zod-powered response validation, retries, auth helpers, and lifecycle plugins — without hiding how the platform works.
+
+## Installation
+
+<CodeGroup>
+
+```bash npm
+npm install @okfetch/fetch better-result zod
+```
+
+```bash bun
+bun add @okfetch/fetch better-result zod
+```
+
+</CodeGroup>
+
+## Basic GET Request
+
+Pass a URL and an `outputSchema` to validate the response body before it reaches your code. The return value is always a `Result` — it never throws for expected HTTP or validation failures.
+
+```typescript
+import { okfetch } from "@okfetch/fetch";
+import { z } from "zod/v4";
+
+const todoSchema = z.object({
+  completed: z.boolean(),
+  id: z.number(),
+  title: z.string(),
+  userId: z.number(),
+});
+
+const result = await okfetch("https://jsonplaceholder.typicode.com/todos/1", {
+  outputSchema: todoSchema,
+});
+
+result.match({
+  err: (error) => console.error(error._tag, error.message),
+  ok: (todo) => console.log(todo.title),
+});
+```
+
+<Note>
+  The `outputSchema` is validated after a successful (2xx) response is received. If the response body does not match the schema, the result will be a `ValidationError` with `type: "output"`.
+</Note>
+
+## URL Building
+
+`okfetch` can assemble the final URL from three separate inputs:
+
+- **`baseURL`** — the host and optional path prefix
+- **`params`** — named segments in the path (`:id` style)
+- **`query`** — appended as a query string
+
+```typescript
+await okfetch("/users/:id", {
+  baseURL: "https://api.example.com",
+  method: "GET",
+  params: { id: 42 },
+  query: { include: ["teams", "profile"] },
+});
+// Resolves to: https://api.example.com/users/42?include=teams&include=profile
+```
+
+`params` values can be `string`, `number`, or `boolean`. `query` values can also be arrays, which produce repeated keys in the query string.
+
+## POST and PUT Requests
+
+Pass any `fetch`-compatible value as `body`. okfetch serialises plain objects to JSON automatically and sets `Content-Type: application/json`.
+
+```typescript
+import { okfetch } from "@okfetch/fetch";
+import { z } from "zod/v4";
+
+const todoSchema = z.object({
+  completed: z.boolean(),
+  id: z.number(),
+  title: z.string(),
+  userId: z.number(),
+});
+
+const result = await okfetch("https://jsonplaceholder.typicode.com/todos", {
+  method: "POST",
+  body: {
+    title: "Buy groceries",
+    userId: 1,
+  },
+  outputSchema: todoSchema,
+});
+
+result.match({
+  err: (error) => console.error(error._tag, error.message),
+  ok: (todo) => console.log(`Created todo #${todo.id}`),
+});
+```
+
+The same pattern applies to `PUT` and `PATCH`:
+
+```typescript
+await okfetch("/posts/:id", {
+  baseURL: "https://jsonplaceholder.typicode.com",
+  method: "PUT",
+  params: { id: 1 },
+  body: {
+    id: 1,
+    title: "Updated title",
+    body: "Updated body",
+    userId: 1,
+  },
+  outputSchema: todoSchema,
+});
+```
+
+## Adding Headers
+
+Pass a plain `Record<string, string>` as `headers`. These are merged with any headers added by plugins or auth helpers.
+
+```typescript
+await okfetch("https://api.example.com/me", {
+  headers: {
+    "x-client": "web-app",
+    "x-request-id": crypto.randomUUID(),
+  },
+  outputSchema: z.object({ id: z.string(), email: z.string().email() }),
+});
+```
+
+## Authentication
+
+The `auth` option handles the `Authorization` header for you. Three shapes are supported:
+
+<CodeGroup>
+
+```typescript Bearer token
+await okfetch("https://api.example.com/me", {
+  auth: {
+    type: "bearer",
+    token: process.env.API_TOKEN ?? "",
+  },
+});
+// Sets: Authorization: Bearer <token>
+```
+
+```typescript HTTP Basic
+await okfetch("https://api.example.com/me", {
+  auth: {
+    type: "basic",
+    username: "alice",
+    password: "s3cr3t",
+  },
+});
+// Sets: Authorization: Basic <base64(alice:s3cr3t)>
+```
+
+```typescript Custom prefix
+await okfetch("https://api.example.com/me", {
+  auth: {
+    type: "custom",
+    prefix: "ApiKey",
+    value: process.env.API_KEY ?? "",
+  },
+});
+// Sets: Authorization: ApiKey <value>
+```
+
+</CodeGroup>
+
+## Timeouts
+
+Set `timeout` to a number of milliseconds. If the request does not complete in time, the underlying `AbortController` fires and the result is a `TimeoutError`.
+
+```typescript
+const result = await okfetch("https://api.example.com/users/1", {
+  timeout: 5000,
+  outputSchema: z.object({ id: z.string() }),
+});
+
+if (result.isErr() && result.error._tag === "TimeoutError") {
+  console.error(`Timed out after ${result.error.timout} ms`);
+}
+```
+
+<Note>
+  If you pass a custom `signal` via standard `RequestInit`, the `timeout` option is ignored. Your signal takes precedence.
+</Note>
+
+## Retries
+
+Three backoff strategies are available. By default, `FetchError`, `TimeoutError`, and `ApiError` with status `>= 500` are retried. Use `shouldRetry` to override this.
+
+<CodeGroup>
+
+```typescript Exponential backoff
+await okfetch("https://api.example.com/users/1", {
+  retry: {
+    strategy: "exponential",
+    attempts: 3,
+    initialDelay: 200,
+    factor: 2,
+    maxDelay: 5000,
+  },
+});
+```
+
+```typescript Linear backoff
+await okfetch("https://api.example.com/users/1", {
+  retry: {
+    strategy: "linear",
+    attempts: 4,
+    initialDelay: 100,
+    step: 100,
+  },
+});
+```
+
+```typescript Fixed delay
+await okfetch("https://api.example.com/users/1", {
+  retry: {
+    strategy: "fixed",
+    attempts: 2,
+    delay: 500,
+  },
+});
+```
+
+</CodeGroup>
+
+## Validating Error Responses
+
+To parse structured API error payloads (e.g. `{ code, message }` on a 4xx), provide `apiErrorDataSchema` and a `shouldValidateError` guard.
+
+```typescript
+import { validateClientErrors } from "@okfetch/fetch";
+import { z } from "zod/v4";
+
+const result = await okfetch("https://api.example.com/me", {
+  apiErrorDataSchema: z.object({
+    code: z.string(),
+    message: z.string(),
+  }),
+  shouldValidateError: validateClientErrors, // validates 4xx only
+});
+
+result.match({
+  err: (error) => {
+    if (error._tag === "ApiError") {
+      // error.data is typed as { code: string; message: string }
+      console.error(error.data?.code, error.data?.message);
+    }
+  },
+  ok: (data) => console.log(data),
+});
+```
+
+`validateAllErrors` is also exported and validates both `4xx` and `5xx` responses.
+
+## Putting It All Together
+
+A realistic client call combining `baseURL`, `params`, `auth`, `timeout`, and `outputSchema`:
+
+```typescript
+import { okfetch } from "@okfetch/fetch";
+import { z } from "zod/v4";
+
+const userSchema = z.object({
+  id: z.number(),
+  name: z.string(),
+  email: z.string().email(),
+});
+
+const result = await okfetch("/users/:id", {
+  baseURL: "https://api.example.com",
+  method: "GET",
+  params: { id: 7 },
+  auth: { type: "bearer", token: process.env.API_TOKEN ?? "" },
+  timeout: 5000,
+  outputSchema: userSchema,
+  retry: { strategy: "exponential", attempts: 3, initialDelay: 200 },
+});
+
+result.match({
+  err: (error) => console.error(error._tag, error.message),
+  ok: (user) => console.log(`Hello, ${user.name}`),
+});
+```

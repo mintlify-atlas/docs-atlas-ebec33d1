@@ -1,0 +1,150 @@
+---
+title: "logger()"
+description: "A pino-powered okfetch plugin that logs request lifecycle events."
+---
+
+`logger()` returns an `OkfetchPlugin` that uses [pino](https://getpino.io) to
+log outbound requests, successful responses, failures, and retries. Use it when
+you want sensible structured request logging without writing a plugin from
+scratch.
+
+## Installation
+
+<Tabs>
+  <Tab title="npm">
+    ```bash
+    npm install @okfetch/logger @okfetch/fetch pino
+    ```
+  </Tab>
+  <Tab title="bun">
+    ```bash
+    bun add @okfetch/logger @okfetch/fetch pino
+    ```
+  </Tab>
+</Tabs>
+
+## Function signature
+
+```typescript
+function logger(options?: LoggerOptions): OkfetchPlugin
+```
+
+## Options
+
+<ParamField path="logDataOnSuccess" type="boolean" default="false">
+  When `true`, the success log message includes the full parsed response payload
+  serialised as JSON. When `false` (the default), only the HTTP status code is
+  logged.
+</ParamField>
+
+<ParamField path="pinoOptions" type="pino.LoggerOptions">
+  Options passed directly to the underlying `pino()` constructor. Use this to
+  configure log level, transport, serializers, redaction, or any other
+  [pino option](https://getpino.io/#/docs/api?id=options).
+
+  ```typescript
+  logger({
+    pinoOptions: {
+      level: "warn",
+      transport: { target: "pino-pretty" },
+    },
+  })
+  ```
+</ParamField>
+
+## Return type
+
+Returns an `OkfetchPlugin` with `name: "logger"` and `version: "1.0.0"`. Pass
+it in the `plugins` array of `okfetch()` or `createApi()`.
+
+## Lifecycle hooks
+
+The plugin attaches to four hooks:
+
+| Hook | Pino level | What is logged |
+|---|---|---|
+| `onRequest` | `info` | `Sending request to [METHOD] URL` |
+| `onSuccess` | `info` | `Request succeeded with status STATUS` (and optionally `and data: ...`) |
+| `onFail` | `error` | `Request failed [ERROR_TAG] message` |
+| `onRetry` | `warn` | `Request failed [ERROR_TAG], retrying attempt N...` |
+
+### Example log output
+
+```
+{"level":30,"time":1710000000000,"msg":"Sending request to [GET] https://api.example.com/users"}
+{"level":30,"time":1710000000250,"msg":"Request succeeded with status 200"}
+```
+
+With `logDataOnSuccess: true`:
+
+```
+{"level":30,"time":1710000000000,"msg":"Sending request to [GET] https://api.example.com/users"}
+{"level":30,"time":1710000000250,"msg":"Request succeeded with status 200 and data: [{\"id\":1,\"name\":\"Alice\"}]"}
+```
+
+On failure:
+
+```
+{"level":50,"time":1710000000500,"msg":"Request failed [ApiError] Not Found"}
+```
+
+On retry:
+
+```
+{"level":40,"time":1710000000300,"msg":"Request failed [TimeoutError], retrying attempt 1..."}
+```
+
+## Usage with `okfetch()` directly
+
+```typescript
+import { okfetch } from "@okfetch/fetch";
+import { logger } from "@okfetch/logger";
+
+const result = await okfetch("https://api.example.com/health", {
+  plugins: [logger()],
+});
+```
+
+With `logDataOnSuccess`:
+
+```typescript
+const result = await okfetch("https://api.example.com/users", {
+  plugins: [
+    logger({ logDataOnSuccess: true }),
+  ],
+});
+```
+
+## Usage with `createApi()`
+
+Pass `logger()` in the global `plugins` array to enable logging for every
+endpoint in the client:
+
+```typescript
+import { createApi, createEndpoints } from "@okfetch/api";
+import { logger } from "@okfetch/logger";
+import { z } from "zod/v4";
+
+const endpoints = createEndpoints({
+  users: {
+    list: {
+      method: "GET",
+      path: "/users",
+      output: z.array(z.object({ id: z.number(), name: z.string() })),
+    },
+  },
+});
+
+const api = createApi({
+  baseURL: "https://api.example.com",
+  endpoints,
+  plugins: [
+    logger({
+      logDataOnSuccess: true,
+      pinoOptions: { level: "info" },
+    }),
+  ],
+});
+
+const result = await api.users.list();
+```
